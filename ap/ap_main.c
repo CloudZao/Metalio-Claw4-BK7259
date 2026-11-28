@@ -42,6 +42,8 @@
 extern void user_app_main(void);
 extern void rtos_set_user_app_entry(beken_thread_function_t entry);
 extern int cli_app_modem_init(void);
+extern int cli_app_camera_init(void);
+extern int cli_app_btgpio_init(void);
 
 /*
  * Same LDO enable sequence as benchmark_v9: powers the analog domain used by
@@ -77,6 +79,12 @@ typedef struct
 } display_ctx_t;
 
 static display_ctx_t *g_disp_ctx = NULL;
+
+/* Exposed for the camera preview CLI (video layer format switch + flush). */
+bk_display_ctlr_handle_t xzh_display_handle_get(void)
+{
+    return g_disp_ctx ? g_disp_ctx->dpu_ctlr_handle : NULL;
+}
 
 static void bk_xzh_flush_cb(void *args, void *frame_buffer, int (*cb)(void *args))
 {
@@ -292,6 +300,8 @@ int main(void)
 
     cli_xzh_init();
     cli_app_modem_init();
+    cli_app_camera_init();
+    cli_app_btgpio_init();
 
     lvgl_app_xzh_init();
 

@@ -21,6 +21,16 @@ CONFIG_TP_INT_PIN=30
 CONFIG_TP_I2C_SDA_PIN=46
 CONFIG_TP_I2C_SCL_PIN=45
 CONFIG_TP_GT911=y
+CONFIG_LOG_LEVEL=3
+# # MIPI CSI camera (OV2710 + ISP) — mirrors the official xingzhi-ai-bk7259
+# xiaozhi project, minus CONFIG_CSI_CALIB_USE_PSRAM (calib buffer uses
+# os_malloc; can flip back now that PSRAM is on). Encoder/decoder configs are
+# intentionally left off until the streaming/preview stage.
+CONFIG_ISP=y
+CONFIG_MIPI_CSI=y
+CONFIG_BK_CAMERA=y
+CONFIG_CSI_CAMERA=y
+CONFIG_APP_OV2710=y
 # CONFIG_WIFI_CLI_DEBUG is not set
 # CONFIG_WIFI_VNET_CONTROLLER=y is required with CONFIG_LWIP=y: wlanif.c
 # declares ethernetif_input(3 args) unconditionally but only defines the
@@ -45,7 +55,14 @@ CONFIG_MEDIA_SERVICE=y
 CONFIG_GENERAL_DMA=y
 CONFIG_DMA_LOGIC_CHAN_CNT=16
 CONFIG_DMA_LOGIC_CHAN_ID_MIN=0
-# CONFIG_PSRAM is not set
+# PSRAM on: ISP frame buffers (frame slab) need it -- 1080p NV12 cannot fit
+# in SRAM. Board SIPs 2x 8MB dies (PSRAM0 @0x60000000 uncoded slab,
+# PSRAM1 @0x64000000 coded slab + heaps), capacity per die is fixed in
+# partitions/bk7259/ram_regions.csv. Minimal set: no AS_SYS_MEMORY /
+# INTERLEAVE / TEST until streaming is proven.
+CONFIG_PSRAM=y
+CONFIG_PSRAM_WRITE_THROUGH=y
+CONFIG_PSRAM_CALIBRATE=y
 CONFIG_XTAL_FREQ=12000000
 CONFIG_TIMER_SUPPORT_ID_BITS=63
 
