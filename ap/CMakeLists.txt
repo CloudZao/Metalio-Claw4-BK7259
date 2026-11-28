@@ -1,12 +1,14 @@
-set(incs . panel)
+set(incs . cli panel)
 
 set(srcs
     ap_main.c
-    modem_cli.c
+    cli/modem_cli.c
+    cli/camera_cli.c
+    cli/gpio_cli.c
     panel/lcd_mipi_nv3051f_720x720.c
     )
 
-set(priv_req  media_service bk_network_provisioning bk_display bk_peripheral bk_cli avdk_utils lvgl bk_modem)
+set(priv_req  media_service bk_network_provisioning bk_display bk_peripheral bk_cli console avdk_utils lvgl bk_modem bk_camera bt_gpio_ext)
 
 armino_component_register(SRCS "${srcs}" INCLUDE_DIRS "${incs}" PRIV_REQUIRES "${priv_req}")
 
