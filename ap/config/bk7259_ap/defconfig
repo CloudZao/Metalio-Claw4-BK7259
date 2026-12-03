@@ -2,6 +2,9 @@
 # Automatically generated project default config. You can update it with menuconfig [D] option.
 # This file contains only differences compared to board defconfig.
 #
+
+CONFIG_DEBUG_VERSION=y
+CONFIG_LOG_LEVEL=4
 CONFIG_LWIP=y
 CONFIG_DPU_DRIVER=y
 CONFIG_DSI_DRIVER=y
@@ -21,7 +24,6 @@ CONFIG_TP_INT_PIN=30
 CONFIG_TP_I2C_SDA_PIN=46
 CONFIG_TP_I2C_SCL_PIN=45
 CONFIG_TP_GT911=y
-CONFIG_LOG_LEVEL=3
 # # MIPI CSI camera (OV2710 + ISP) — mirrors the official xingzhi-ai-bk7259
 # xiaozhi project, minus CONFIG_CSI_CALIB_USE_PSRAM (calib buffer uses
 # os_malloc; can flip back now that PSRAM is on). Encoder/decoder configs are
@@ -87,3 +89,63 @@ CONFIG_USB_CDC_MODEM=n
 CONFIG_LWIP_MEM_LIBC_MALLOC=y
 CONFIG_LWIP_PBUF_POOL_SIZE=20
 CONFIG_LWIP_TCPIP_THREAD_STACKSIZE=2048
+
+# ---- SD card FatFS (TF cage on SDIO1 = GPIO14..19 per schematic;
+# card power SD1_VDD comes from BH1098 expander P5, driven by the
+# storage CLI via bt_gpio_ext before mounting -- so the SDK's
+# CONFIG_SDCARD_POWER_GPIO_CTRL direct-GPIO path stays OFF) ----
+CONFIG_VFS=y
+CONFIG_VFS_MAX_FD_NUM=60
+CONFIG_FATFS=y
+CONFIG_FATFS_SDCARD=y
+CONFIG_SDCARD=y
+CONFIG_SDCARD_HOST_ID=1
+CONFIG_SDCARD_CLOCK_FREQ_HZ=1000000
+
+# ---- virtual U-disk: USB device MSC (CherryUSB). The MSC block-device
+# backend in bk_cherryusb_adapter_v1_6.c defaults to the SD card, so the
+# PC sees the same medium FatFS mounted. Type-C is shared with the CH340
+# console through the FSW7227 mux whose SEL is BH1098 expander P17 --
+# the storage CLI flips it (console on Type-C drops while in USB mode).
+# USB Host vs Device on BK7259 is a compile-time choice; RISCV_BRIDGE
+# must stay off for the device-mode mhdrc driver (per xiaozhi reference). ----
+CONFIG_USB=y
+CONFIG_USB_VBAT_CONTROL_GPIO_ID=0xFF
+CONFIG_TASK_USB_PRIO=7
+CONFIG_USB_HOST=y
+CONFIG_USB_DEVICE=y
+CONFIG_USBD_MSC=y
+# CONFIG_USB_RISCV_BRIDGE is not set
+
+#user debug
+CONFIG_MEM_DEBUG=y
+
+# ---- 电量计 BQ27220（IIC1 = GPIO45/46，与 GT911 共享 sw_i2c 总线；
+# 依赖工程本地 avdk_utils 覆盖版的 SCL 拉伸容忍补丁） ----
+CONFIG_XIAOZHI_BQ27220=y
+
+# ---- 板载音频：模拟硅麦（SoC 内置 AUD ADC，ADC_MIC1/2/3 差分）录音成
+# WAV 写 SD 卡；WAV 经内置 DAC（Z_OUTP/N）+ NS4150B 功放播放。
+# 功放使能 PA_EN = BH1098 扩展器 P25（"1为开"），由 audio CLI 驱动，
+# 不走 BK GPIO（audio_play 的 pa_ctrl_en 保持 false）。
+# QUEUE_SETS 是 ADK 硬依赖（audio_event_iface 用 xQueueCreateSet）；
+# 用法参照同板 xiaozhi 工程 webrtc_stream.c 的 start_audio()。 ----
+CONFIG_FREERTOS_USE_QUEUE_SETS=y
+CONFIG_AUDIO=y
+CONFIG_AUD_DRIVER_V2=y
+CONFIG_AUDIO_ADC=y
+CONFIG_AUDIO_DAC=y
+CONFIG_ADK=y
+CONFIG_ADK_USE_PSRAM=y
+CONFIG_ADK_ONBOARD_MIC_STREAM=y
+CONFIG_ADK_ONBOARD_MIC_STREAM_V2=y
+CONFIG_ADK_ONBOARD_SPEAKER_STREAM=y
+CONFIG_ADK_ONBOARD_SPEAKER_STREAM_V2=y
+CONFIG_ADK_RAW_STREAM=y
+CONFIG_ADK_VFS_STREAM=y
+CONFIG_ADK_MP3_DECODER=y
+CONFIG_AUDIO_RECORD=y
+CONFIG_AUDIO_PLAY=y
+# I2S0 (slave, 32-bit slots) <-> BH1098 BT audio chip voice link on
+# GPIO34(WS)/35(BCK)/36(DIN)/37(DOUT); used by `audio bt ...` in audio_cli.
+CONFIG_I2S=y

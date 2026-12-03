@@ -569,6 +569,51 @@ static void bt_gpio_ext_pin_scan(void)
     rtos_unlock_mutex(&s_lock);
 }
 
+bk_err_t bt_gpio_ext_send_at(const char *line)
+{
+    if (!s_inited) {
+        EXT_LOGE("not inited\r\n");
+        return BK_ERR_NOT_INIT;
+    }
+    if (!line || !line[0]) {
+        return BK_ERR_PARAM;
+    }
+
+    char buf[96];
+    int n = os_snprintf(buf, sizeof(buf), "%s\r\n", line);
+    if (n <= 0) {
+        return BK_ERR_PARAM;
+    }
+
+    rtos_lock_mutex(&s_lock);
+    bk_err_t ret = bk_uart_write_bytes(EXT_UART_ID, (const uint8_t *)buf, (uint32_t)n);
+    if (ret != BK_OK) {
+        EXT_LOGE("at tx failed: %d\r\n", ret);
+        rtos_unlock_mutex(&s_lock);
+        return ret;
+    }
+    EXT_LOGI("at tx: %s\r\n", line);
+
+    /* drain whatever the chip prints back (AT replies are text). Window
+     * matches `btgpio at` (800 ms): BH1098 answers AT+MODE=1 in two
+     * phases ("SET MODE 1" then the async "AT+SAMPLE=..."), and the
+     * first phase alone can exceed 200 ms when the mode is already
+     * active. */
+    uint32_t deadline = rtos_get_time() + 800;
+    while ((int32_t)(rtos_get_time() - deadline) < 0) {
+        uint8_t rbuf[32];
+        uint32_t left = deadline - rtos_get_time();
+        int rd = bk_uart_read_bytes(EXT_UART_ID, rbuf, sizeof(rbuf) - 1, left);
+        if (rd <= 0) {
+            break;
+        }
+        rbuf[rd] = '\0';
+        EXT_LOGI("at rx: %s\r\n", rbuf);
+    }
+    rtos_unlock_mutex(&s_lock);
+    return BK_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* CLI: ap_cmd btgpio ping|info|write|read|at|pins|scan                */
 /* ------------------------------------------------------------------ */
@@ -658,7 +703,8 @@ static void cli_btgpio_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, c
                 n += (uint32_t)w;
             }
         }
-        line[n++] = '\r';      /* AT lines end with CR; trailing \n ignored */
+        line[n++] = '\r';      /* BH1098 AT parser wants CRLF: '\r'-only  */
+        line[n++] = '\n';      /* lines are silently never executed       */
         bt_gpio_ext_raw_probe((const uint8_t *)line, n, 800);
         return;
     }
