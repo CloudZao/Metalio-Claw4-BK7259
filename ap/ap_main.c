@@ -31,6 +31,7 @@
 #include "panel/lcd_mipi_nv3051f_720x720.h"
 #include <driver/gpio.h>
 #include "gpio_driver.h"
+#include "xzh_factory.h"
 
 #define TAG "xzh395"
 
@@ -44,6 +45,9 @@ extern void rtos_set_user_app_entry(beken_thread_function_t entry);
 extern int cli_app_modem_init(void);
 extern int cli_app_camera_init(void);
 extern int cli_app_btgpio_init(void);
+extern int cli_app_storage_init(void);
+extern int cli_app_audio_init(void);
+extern int cli_app_bq27220_init(void);
 
 /*
  * Same LDO enable sequence as benchmark_v9: powers the analog domain used by
@@ -92,41 +96,9 @@ static void bk_xzh_flush_cb(void *args, void *frame_buffer, int (*cb)(void *args
 }
 
 #if CONFIG_LVGL
-/* ------------------------------------------------------------------ */
-/* Simple bring-up UI: title + a touch counter button                  */
-/* ------------------------------------------------------------------ */
-static lv_obj_t *s_touch_label = NULL;
-static uint32_t s_touch_count = 0;
-
-static void touch_count_event_cb(lv_event_t *e)
-{
-    LV_UNUSED(e);
-    s_touch_count++;
-    if (s_touch_label) {
-        lv_label_set_text_fmt(s_touch_label, "touch: %u", (unsigned)s_touch_count);
-    }
-}
-
 static void xzh_ui_init(void)
 {
-    lv_obj_t *scr = lv_screen_active();
-
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0x10243E), 0);
-
-    lv_obj_t *title = lv_label_create(scr);
-    lv_label_set_text(title, "xingzhi-ai-395\nBK7259 + LVGL v9\nNV3051F 720x720");
-    lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(title, LV_ALIGN_CENTER, 0, -60);
-
-    lv_obj_t *btn = lv_button_create(scr);
-    lv_obj_set_size(btn, 180, 80);
-    lv_obj_align(btn, LV_ALIGN_CENTER, 0, 90);
-    lv_obj_add_event_cb(btn, touch_count_event_cb, LV_EVENT_CLICKED, NULL);
-
-    s_touch_label = lv_label_create(btn);
-    lv_label_set_text(s_touch_label, "touch: 0");
-    lv_obj_center(s_touch_label);
+    xzh_factory_ui_init();
 }
 #endif /* CONFIG_LVGL */
 
@@ -222,6 +194,7 @@ static bk_err_t lvgl_app_xzh_init(void)
     lv_vendor_disp_unlock();
 
     lv_vendor_start();
+    xzh_factory_start();
 
     return BK_OK;
 
@@ -302,6 +275,11 @@ int main(void)
     cli_app_modem_init();
     cli_app_camera_init();
     cli_app_btgpio_init();
+    cli_app_storage_init();
+    cli_app_audio_init();
+#if CONFIG_XIAOZHI_BQ27220
+    cli_app_bq27220_init();
+#endif
 
     lvgl_app_xzh_init();
 
