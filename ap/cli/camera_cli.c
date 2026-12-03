@@ -26,6 +26,7 @@
  *                           supported formats, then tear everything down.
  */
 #include <stdlib.h>
+#include <stdbool.h>
 #include <os/os.h>
 #include <os/str.h>
 #include "cli.h"
@@ -45,7 +46,10 @@
 #include <components/bk_isp_camera.h>
 #include <components/bk_frame_buffer.h>
 #include <components/bk_display.h>
+#include <driver/hpdma.h>
 #include <driver/isp_base.h>
+#include <driver/mipi_csi.h>
+#include "cache.h"
 /* Generated per-project memory layout (PSRAM slab sizes); same generated
  * header driver/pwr_clk.h pulls in. */
 #include "ram_regions.h"
@@ -135,20 +139,16 @@ static bk_err_t camera_rails_on(void)
         return BK_FAIL;
     }
 
-    /* 5. motor OFF via expander P5 (floats active after BH1098 boot) */
-    bk_err_t ret = bt_gpio_ext_write_pin(BT_GPIO_EXT_PIN_MOTOR_EN, 0);
-    if (ret != BK_OK) {
-        CAM_LOGE("WRITE_PIN P5=0 (motor off) failed: %d\r\n", ret);
-        return ret;
-    }
-
-    /* 6. camera LDOs on via expander P24 */
-    ret = bt_gpio_ext_write_pin(BT_GPIO_EXT_PIN_CAM_LDO_EN, 1);
+    /* 5. camera LDOs on via expander P24 (the vibration motor is NOT here:
+     * it is BK7259 GPIO52 straight into a 2N7002 off HJ_VDD4.2V; kept low
+     * by usr_gpio_cfg.h -- an earlier P5=0 write here was a misdiagnosis
+     * and P5 is actually the SD-cage power switch) */
+    bk_err_t ret = bt_gpio_ext_write_pin(BT_GPIO_EXT_PIN_CAM_LDO_EN, 1);
     if (ret != BK_OK) {
         CAM_LOGE("WRITE_PIN P24=1 failed: %d\r\n", ret);
         return ret;
     }
-    CAM_LOGI("rails on: BH1098 P5=0 (motor), P24=1 -> DVDD_1V8/AVDD_1V5 up\r\n");
+    CAM_LOGI("rails on: BH1098 P24=1 -> DVDD_1V8/AVDD_1V5 up\r\n");
     rtos_delay_milliseconds(10);  /* let DVDD_1V8 / AVDD_1V5 ramp */
     return BK_OK;
 }
@@ -539,6 +539,11 @@ static bk_err_t camera_stream_open(uint16_t out_w, uint16_t out_h, uint8_t buf_c
         goto err;
     }
     s_cam.streaming = true;
+    /* DIAGNOSTIC: route the CSI host's error interrupt to bk_csi_isr so
+     * DPHY-level packet loss (CRC/ECC/frame errors) shows up in the log.
+     * The OV2710 streams 800Mbps on one lane; if the BK7259 DPHY can't
+     * sustain that, the CSI state register tells us here. */
+    bk_mipi_csi_enable_debug_pin();
     CAM_LOGI("MP channel open, streaming\r\n");
     return BK_OK;
 
@@ -568,6 +573,7 @@ static void camera_stream_close(void)
         s_cam.bus = NULL;
     }
     s_cam.streaming = false;
+    bk_mipi_csi_disable_debug_pin();
     camera_rails_off();
 }
 
@@ -657,6 +663,17 @@ out:
 #define PREVIEW_ISP_W     1280
 #define PREVIEW_ISP_H     720
 #define PREVIEW_OUT       720     /* square view fed to the panel */
+#define PREVIEW_CROP_X    ((PREVIEW_ISP_W - PREVIEW_OUT) / 2)  /* 280, even: UV-aligned */
+/* Uncoded-slab budget (7MB total): LVGL's odd frame buffer permanently
+ * holds 1036800B here (ap_main.c MEM_SLAB_HEAP_UNCODED), ISP channel_open
+ * takes ring x 1382400 plus a temporary 1382400 arm-probe buffer.
+ * ring=3 peaks at 1036800+3x1382400+1382400 = 6.57MB (+headers) -> fits.
+ * The dst ping-pong set lives in the CODED slab instead (DPU reads CODED
+ * fine -- LVGL's even buffer proves it; HPDMA's link mode leaves data-buffer
+ * cache maintenance to the caller, see preview_crop_center_dma).
+ * ring matters: with ring=2 the VSI lib has no pipelining depth and the
+ * ISP only delivers ~12.5fps (half the sensor rate) no matter how fast
+ * the consumer recycles. */
 #define PREVIEW_BUF_CNT   3       /* ISP ring buffers */
 #define PREVIEW_DST_CNT   2       /* ping-pong display buffers */
 #define PREVIEW_DST_SIZE  (PREVIEW_OUT * PREVIEW_OUT * 3 / 2)  /* NV12 */
@@ -670,6 +687,22 @@ static preview_dst_t      s_dst[PREVIEW_DST_CNT];
 static beken_thread_t     s_preview_thread = NULL;
 static volatile bool      s_preview_stop = false;
 static volatile bool      s_preview_running = false;
+
+/* HPDMA 2D engine state: crops the center 720x720 out of the 1280x720
+ * ISP frame (~3ms). A CPU copy through the non-cached PSRAM slab costs
+ * 40-80ms per frame and caps the display at ~12fps. */
+static hpdma_id_t         s_dma_chnl = HPDMA_ID_MAX;
+static void              *s_dma_desc = NULL;   /* 2 descriptors: Y + UV */
+static beken_semaphore_t  s_dma_sem = NULL;
+
+static void preview_dma_finish_isr(hpdma_id_t id, void *param)
+{
+    (void)id;
+    (void)param;
+    if (s_dma_sem) {
+        rtos_set_semaphore(&s_dma_sem);
+    }
+}
 
 /* flush_free_cb_t: runs in DPU ISR / flush context -- keep it trivial. */
 static avdk_err_t preview_flush_cb(void *args)
@@ -686,22 +719,97 @@ static avdk_err_t preview_flush_cb(void *args)
     return AVDK_ERR_OK;
 }
 
-/* Copy the center PREVIEW_OUT x PREVIEW_OUT pixels of a 1280x720 NV12
- * frame into dst (720x720 NV12). Crop offset 280px is even, so UV
- * pairs stay aligned. */
-static void preview_crop_center(const uint8_t *src, uint8_t *dst)
+/* Crop the center PREVIEW_OUT x PREVIEW_OUT of a 1280x720 NV12 frame into
+ * dst with the HPDMA 2D engine: two chained descriptors (Y plane, then the
+ * interleaved UV plane), each "xsize bytes/row x ysize rows" with its own
+ * source stride. Blocks on the finish interrupt (~3ms). */
+static bk_err_t preview_crop_center_dma(uint32_t src, uint8_t *dst)
 {
-    const uint32_t crop_x = (PREVIEW_ISP_W - PREVIEW_OUT) / 2;  /* 280 */
+    /* step semantics (hpdma_test.c link_2d): GAP skipped after each row,
+     * NOT the row pitch -- src reads 720B then jumps 560B to the next
+     * crop-line start; dst rows are contiguous so gap is 0. */
+    hpdma_link_config_t cfgs[2] = {
+        {   /* Y plane: 720B/row x 720 rows from src+280 */
+            .src_addr = src + PREVIEW_CROP_X,
+            .dst_addr = (uint32_t)(uintptr_t)dst,
+            .src_xsize = PREVIEW_OUT,
+            .src_ysize = PREVIEW_OUT,
+            .dst_xsize = PREVIEW_OUT,
+            .dst_ysize = PREVIEW_OUT,
+            .src_step  = PREVIEW_ISP_W - PREVIEW_OUT,
+            .dst_step  = 0,
+            .finish_int_en = 0,
+            .half_finish_int_en = 0,
+        },
+        {   /* UV plane: 720B/row x 360 rows */
+            .src_addr = src + PREVIEW_ISP_W * PREVIEW_ISP_H + PREVIEW_CROP_X,
+            .dst_addr = (uint32_t)(uintptr_t)dst + PREVIEW_OUT * PREVIEW_OUT,
+            .src_xsize = PREVIEW_OUT,
+            .src_ysize = PREVIEW_OUT / 2,
+            .dst_xsize = PREVIEW_OUT,
+            .dst_ysize = PREVIEW_OUT / 2,
+            .src_step  = PREVIEW_ISP_W - PREVIEW_OUT,
+            .dst_step  = 0,
+            .finish_int_en = 1,
+            .half_finish_int_en = 0,
+        },
+    };
 
-    for (int y = 0; y < PREVIEW_OUT; y++) {
-        os_memcpy(dst + y * PREVIEW_OUT,
-                  src + y * PREVIEW_ISP_W + crop_x, PREVIEW_OUT);
+    if (bk_hpdma_link_set_descs(s_dma_desc, cfgs, 2) != BK_OK) {
+        return BK_FAIL;
     }
-    const uint8_t *src_uv = src + PREVIEW_ISP_W * PREVIEW_ISP_H;
-    uint8_t *dst_uv = dst + PREVIEW_OUT * PREVIEW_OUT;
-    for (int y = 0; y < PREVIEW_OUT / 2; y++) {
-        os_memcpy(dst_uv + y * PREVIEW_OUT,
-                  src_uv + y * PREVIEW_ISP_W + crop_x, PREVIEW_OUT);
+    /* No per-frame cache maintenance: dst was cleaned once at alloc
+     * (camera_preview_on) and the CPU never writes the pixels, so its
+     * lines stay clean; src lives in the NON_CACHE uncoded slab. */
+    if (bk_hpdma_link_transfer(s_dma_chnl, s_dma_desc) != BK_OK) {
+        return BK_FAIL;
+    }
+    return rtos_get_semaphore(&s_dma_sem, 100);
+}
+
+static bk_err_t preview_dma_alloc(void)
+{
+    s_dma_chnl = bk_hpdma_alloc(HPDMA_DEV_DTCM);
+    if (s_dma_chnl == HPDMA_ID_MAX) {
+        CAM_LOGE("hpdma channel alloc failed\r\n");
+        return BK_FAIL;
+    }
+    s_dma_desc = bk_hpdma_link_init(2);
+    if (s_dma_desc == NULL) {
+        CAM_LOGE("hpdma link init failed\r\n");
+        bk_hpdma_free(HPDMA_DEV_DTCM, s_dma_chnl);
+        s_dma_chnl = HPDMA_ID_MAX;
+        return BK_FAIL;
+    }
+    if (rtos_init_semaphore(&s_dma_sem, 1) != BK_OK) {
+        CAM_LOGE("dma sem init failed\r\n");
+        bk_hpdma_link_deinit(s_dma_desc);
+        s_dma_desc = NULL;
+        bk_hpdma_free(HPDMA_DEV_DTCM, s_dma_chnl);
+        s_dma_chnl = HPDMA_ID_MAX;
+        return BK_FAIL;
+    }
+    BK_LOG_ON_ERR(bk_hpdma_register_isr(s_dma_chnl, NULL, NULL,
+                                        preview_dma_finish_isr, NULL));
+    BK_LOG_ON_ERR(bk_hpdma_enable_finish_interrupt(s_dma_chnl));
+    return BK_OK;
+}
+
+static void preview_dma_free(void)
+{
+    if (s_dma_chnl != HPDMA_ID_MAX) {
+        bk_hpdma_disable_finish_interrupt(s_dma_chnl);
+        bk_hpdma_stop(s_dma_chnl);
+        bk_hpdma_free(HPDMA_DEV_DTCM, s_dma_chnl);
+        s_dma_chnl = HPDMA_ID_MAX;
+    }
+    if (s_dma_desc) {
+        bk_hpdma_link_deinit(s_dma_desc);
+        s_dma_desc = NULL;
+    }
+    if (s_dma_sem) {
+        rtos_deinit_semaphore(&s_dma_sem);
+        s_dma_sem = NULL;
     }
 }
 
@@ -709,8 +817,11 @@ static void preview_task(beken_thread_arg_t arg)
 {
     (void)arg;
     uint32_t shown = 0, dropped = 0, t_start = rtos_get_time();
+    /* per-phase profiling, printed every 50 shown frames */
+    uint32_t acc_slot = 0, acc_pop = 0, acc_dma = 0, acc_flush = 0, prof_n = 0;
 
     while (!s_preview_stop) {
+        uint32_t t0 = rtos_get_time();
         int slot = -1;
         for (int i = 0; i < PREVIEW_DST_CNT; i++) {
             if (s_dst[i].free) {
@@ -721,21 +832,32 @@ static void preview_task(beken_thread_arg_t arg)
         }
         if (slot < 0) {
             rtos_delay_milliseconds(2);     /* both slots queued/on screen */
+            acc_slot += rtos_get_time() - t0;
             continue;
         }
+        uint32_t t1 = rtos_get_time();
+        acc_slot += t1 - t0;
 
         bk_isp_camera_frame_info_t info = {
             .channel = ISP_MP_CHN_ID,
             .timeout = 200,
         };
         avdk_err_t r = bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_POP, &info);
+        uint32_t t2 = rtos_get_time();
         if (r != AVDK_ERR_OK) {
             s_dst[slot].free = true;
             continue;                       /* timeout: re-check stop flag */
         }
+        acc_pop += t2 - t1;
 
-        preview_crop_center((const uint8_t *)(uintptr_t)info.frame_addr,
-                            s_dst[slot].addr);
+        if (preview_crop_center_dma(info.frame_addr, s_dst[slot].addr) != BK_OK) {
+            bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_QBUF, &info);
+            s_dst[slot].free = true;
+            dropped++;
+            continue;
+        }
+        uint32_t t3 = rtos_get_time();
+        acc_dma += t3 - t2;
 
         if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_QBUF, &info) != AVDK_ERR_OK) {
             dropped++;
@@ -751,7 +873,16 @@ static void preview_task(beken_thread_arg_t arg)
             dropped++;
             continue;
         }
+        acc_flush += rtos_get_time() - t3;
         shown++;
+
+        if (++prof_n >= 50) {
+            CAM_LOGI("prof/50f: slot=%ums pop=%ums dma=%ums flush=%ums\r\n",
+                     (unsigned)acc_slot, (unsigned)acc_pop,
+                     (unsigned)acc_dma, (unsigned)acc_flush);
+            acc_slot = acc_pop = acc_dma = acc_flush = 0;
+            prof_n = 0;
+        }
     }
 
     uint32_t dt = rtos_get_time() - t_start;
@@ -791,9 +922,11 @@ static void camera_preview_on(void)
         return;
     }
 
-    /* 0. ping-pong display buffers (720x720 NV12 each) */
+    /* 0. ping-pong display buffers (720x720 NV12 each) -- CODED slab:
+     *    DPU reads it fine (LVGL's even buffer lives there) and it keeps
+     *    the UNCODED slab free for the 3-deep ISP ring. */
     for (int i = 0; i < PREVIEW_DST_CNT; i++) {
-        s_dst[i].addr = (uint8_t *)bk_frame_buffer_malloc(MEM_SLAB_HEAP_UNCODED,
+        s_dst[i].addr = (uint8_t *)bk_frame_buffer_malloc(MEM_SLAB_HEAP_CODED,
                                                           PREVIEW_DST_SIZE);
         if (s_dst[i].addr == NULL) {
             CAM_LOGE("preview buffer %d malloc failed (%uB)\r\n", i,
@@ -801,7 +934,19 @@ static void camera_preview_on(void)
             preview_dst_free_all();
             return;
         }
+        /* CODED slab is cacheable: write back any dirty lines the
+         * allocator left in this range (free-list links) exactly once.
+         * The CPU never writes the pixels (HPDMA does), so the lines
+         * stay clean from here on and the per-frame crop needs no
+         * cache maintenance. */
+        bk_dcache_clean_for_producer(s_dst[i].addr, PREVIEW_DST_SIZE);
         s_dst[i].free = true;
+    }
+
+    /* 0b. HPDMA 2D engine for the center crop */
+    if (preview_dma_alloc() != BK_OK) {
+        preview_dst_free_all();
+        return;
     }
 
     /* 1. LVGL yields the video layer */
@@ -813,6 +958,16 @@ static void camera_preview_on(void)
         goto err;
     }
 
+    /* 2b. hand the MP channel to this zero-copy consumer: without this the
+     * channel reader thread keeps draining the same ring and races the
+     * FRAME_POP loop (frames rot in the unread read-queue -> flicker) */
+    uint8_t ch = ISP_MP_CHN_ID;
+    if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_CHANNEL_ACQUIRE, &ch) != AVDK_ERR_OK) {
+        CAM_LOGE("channel acquire failed\r\n");
+        camera_stream_close();
+        goto err;
+    }
+
     /* 3. switch the video layer to NV12 */
     bk_display_pixel_format_config_t fmt_cfg = {
         .format = BK_PIXEL_FORMAT_NV12,
@@ -820,6 +975,7 @@ static void camera_preview_on(void)
     };
     if (bk_display_pixel_format_set(dpu, &fmt_cfg) != AVDK_ERR_OK) {
         CAM_LOGE("video layer NV12 switch failed\r\n");
+        bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_CHANNEL_RELEASE, &ch);
         camera_stream_close();
         goto err;
     }
@@ -838,16 +994,18 @@ static void camera_preview_on(void)
             .decompress = false,
         };
         bk_display_pixel_format_set(dpu, &back);
+        bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_CHANNEL_RELEASE, &ch);
         camera_stream_close();
         goto err;
     }
-    CAM_LOGI("preview on: ISP %ux%u -> CPU center-crop %ux%u NV12 -> DPU,\r\n"
+    CAM_LOGI("preview on: ISP %ux%u -> HPDMA center-crop %ux%u NV12 -> DPU,\r\n"
              "'camera preview off' to stop\r\n",
              PREVIEW_ISP_W, PREVIEW_ISP_H, PREVIEW_OUT, PREVIEW_OUT);
     return;
 
 err:
     lv_vendor_start();
+    preview_dma_free();
     preview_dst_free_all();
 #endif /* CONFIG_PSRAM */
 }
@@ -867,6 +1025,9 @@ static void camera_preview_off(void)
         CAM_LOGE("preview task did not exit in time\r\n");
     }
 
+    /* return the channel to the reader thread before tearing down */
+    uint8_t ch = ISP_MP_CHN_ID;
+    bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_CHANNEL_RELEASE, &ch);
     camera_stream_close();
 
     bk_display_ctlr_handle_t dpu = xzh_display_handle_get();
@@ -894,6 +1055,7 @@ static void camera_preview_off(void)
         rtos_delay_milliseconds(20);
     }
     preview_dst_free_all();
+    preview_dma_free();
     CAM_LOGI("preview off, LVGL back\r\n");
 }
 
@@ -1059,6 +1221,23 @@ static const struct cli_command s_camera_commands[] = {
     {"camera", "ap_cmd camera detect|probe|frame [n] [w h]|power on|off|xclk on|off", cli_camera_cmd},
 };
 
+int cli_app_camera_preview_on(void)
+{
+    camera_preview_on();
+    return s_preview_running ? 0 : -1;
+}
+
+int cli_app_camera_preview_off(void)
+{
+    camera_preview_off();
+    return 0;
+}
+
+bool cli_app_camera_preview_running(void)
+{
+    return s_preview_running;
+}
+
 #endif /* CONFIG_BK_CAMERA && CONFIG_CSI_CAMERA */
 
 int cli_app_camera_init(void)
@@ -1069,3 +1248,20 @@ int cli_app_camera_init(void)
     return 0;
 #endif
 }
+
+#if !(CONFIG_BK_CAMERA && CONFIG_CSI_CAMERA)
+int cli_app_camera_preview_on(void)
+{
+    return -1;
+}
+
+int cli_app_camera_preview_off(void)
+{
+    return 0;
+}
+
+bool cli_app_camera_preview_running(void)
+{
+    return false;
+}
+#endif

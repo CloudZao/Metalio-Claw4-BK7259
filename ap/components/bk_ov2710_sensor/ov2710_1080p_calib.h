@@ -645,9 +645,12 @@
                  .dgain = 1024,
              },
              .autoAttr = {
+                 /* Shutter locked to one 50 Hz mains cycle (10 ms). AE
+                  * may only vary analog gain. Shorter exposure is what
+                  * produced the indoor rolling-stripe flicker. */
                  .expTimeRange = {
-                     .min =  10,
-                     .max =  100000,
+                     .min =  10000,
+                     .max =  10000,
                  },
                  .againRange = {
                     .min = 64,
@@ -658,10 +661,14 @@
                      .max = 1024,
                  },
                  .aeRunInterval = 1,
-                 .aeTarget = 52,
-                 .dampOver = 0x40,
-                 .dampUnder = 0x40,
-                 .tolerance = 1,
+                 .aeTarget = 40,
+                 .dampOver = 0x80,
+                 .dampUnder = 0x80,
+                 .tolerance = 2,
+                 /* Anti-flicker ON: 10 ms already matches flickerFreq=50.
+                  * Keep enabled so VSI will not shorten the shutter. */
+                 /* Off: VSI rejects antiflicker at the actual ~16 fps
+                  * (error envir). Shutter is already locked to 10 ms. */
                  .antiflicker = {
                      .enable = 0,
                      .flickerFreq = 50,

@@ -177,7 +177,9 @@ static int OV2710_InitRegInfo(ISP_PORT IspPort)
     pSnsRegsInfo->addrByteNum = pOV2710Dev->i2cAttr.reg_bytes;
     pSnsRegsInfo->dataByteNum = pOV2710Dev->i2cAttr.data_bytes;
     pSnsRegsInfo->slaveAddr   = pOV2710Dev->i2cAttr.slave_addr;
-    pSnsRegsInfo->regCnt = 7;
+    /* Exp + gain only. Do not expose VTS: VSI would rewrite 0x380e/f every
+     * AE tick (data starts at 0) and stretch the frame off 25 fps. */
+    pSnsRegsInfo->regCnt = 5;
     pSnsRegsInfo->delayMax = 2;
 
     pSnsRegsInfo->snsData[REG_EXP_H].delayFrameNum = 2;
@@ -191,11 +193,6 @@ static int OV2710_InitRegInfo(ISP_PORT IspPort)
     pSnsRegsInfo->snsData[REG_GAIN_H].regAddr = OV2710_REG_GAIN_H;
     pSnsRegsInfo->snsData[REG_GAIN_L].delayFrameNum = 2;
     pSnsRegsInfo->snsData[REG_GAIN_L].regAddr = OV2710_REG_GAIN_L;
-
-    pSnsRegsInfo->snsData[REG_VTS_H].delayFrameNum = 2;
-    pSnsRegsInfo->snsData[REG_VTS_H].regAddr = OV2710_REG_VTS_H;
-    pSnsRegsInfo->snsData[REG_VTS_L].delayFrameNum = 2;
-    pSnsRegsInfo->snsData[REG_VTS_L].regAddr = OV2710_REG_VTS_L;
 
     return BK_OK;
 }
@@ -309,13 +306,19 @@ static int OV2710_InitAeDefault(ISP_PORT IspPort)
             pAeSnsDft->fullLinesStd = OV2710_VTS;
             pAeSnsDft->fullLines = pAeSnsDft->fullLinesStd;
             pAeSnsDft->fps = OV2710_FPS * ISP_SNS_FPS_ACCU;
-            pAeSnsDft->fullLinesMax =
-                pAeSnsDft->fps * OV2710_VTS / ISP_SNS_FPS_ACCU;
+            /* Lock the frame period at the standard VTS: AE may stretch
+             * the integration time only within one frame and must raise
+             * gain beyond that. The stock cap (fps x VTS = 33050 lines)
+             * lets AE trade frame rate for exposure via SlowFrameRate --
+             * indoors it slows the sensor to ~16fps and the preview
+             * visibly judders ("flicker"). Preview favours fluidity. */
+            pAeSnsDft->fullLinesMax = OV2710_VTS;
             pAeSnsDft->linesPer500ms =
                 pAeSnsDft->fullLines * pAeSnsDft->fps / (2 * ISP_SNS_FPS_ACCU);
 
             pAeSnsDft->maxIntLine  = pAeSnsDft->fullLines - 8;
-            pAeSnsDft->minIntLine  = 8;
+            /* ~10 ms @ 25 fps (1322 lines / 40 ms). Matches calib shutter lock. */
+            pAeSnsDft->minIntLine  = 330;
             pAeSnsDft->intLineStep = 1;
 
             /* gain in 1/64 x units: 1x .. 62x (OV2710 analog gain ceiling) */
@@ -411,7 +414,7 @@ static int OV2710_GetAeDefault(ISP_PORT IspPort, AE_SNS_DEFAULT_S *pAeSnsDft)
     return BK_OK;
 }
 
-static int OV2710_SetFps(ISP_PORT IspPort, vsi_u32_t fps)
+static int __attribute__((unused)) OV2710_SetFps(ISP_PORT IspPort, vsi_u32_t fps)
 {
     OV2710_DEVICE_S *pOV2710Dev = OV2710_GetSensorDev(IspPort);
     AE_SNS_DEFAULT_S *pAeSnsDft = &pOV2710Dev->aeDefault;
@@ -434,7 +437,7 @@ static int OV2710_SetFps(ISP_PORT IspPort, vsi_u32_t fps)
     return BK_OK;
 }
 
-static int OV2710_SlowFrameRate(ISP_PORT IspPort, vsi_u32_t fullLines)
+static int __attribute__((unused)) OV2710_SlowFrameRate(ISP_PORT IspPort, vsi_u32_t fullLines)
 {
     OV2710_DEVICE_S *pOV2710Dev = OV2710_GetSensorDev(IspPort);
     if (pOV2710Dev == NULL)
@@ -570,8 +573,10 @@ static int OV2710_InitIspSnsFunc(ISP_SNS_FUNC_S *pIspSnsFunc)
 static int OV2710_InitAeSnsFunc(AE_SNS_FUNC_S *pAeSnsFunc)
 {
     pAeSnsFunc->pfnGetAeDefault  = OV2710_GetAeDefault;
-    pAeSnsFunc->pfnSetFps        = OV2710_SetFps;
-    pAeSnsFunc->pfnSlowFrameRate = OV2710_SlowFrameRate;
+    /* Same as csi_f58: VSI AE writes exposure via IntTimeUpdate only.
+     * Registering SetFps/SlowFrameRate lets it stretch VTS. */
+    pAeSnsFunc->pfnSetFps        = NULL;
+    pAeSnsFunc->pfnSlowFrameRate = NULL;
     pAeSnsFunc->pfnIntTimeUpdate = OV2710_IntTimeUpdate;
     pAeSnsFunc->pfnGainUpdate    = OV2710_GainUpdate;
     pAeSnsFunc->pfnSetExpRatio   = NULL;
@@ -626,6 +631,7 @@ static const uint16_t sensor_ov2710_init_table[][2] = {
     {0x3810, 0x10},
     {0x3811, 0x06},
     {0x3812, 0x00},
+    /* Keep ESP 0x00. VOFFSET+1 made CSI frame height miss 1080 → dead-arm. */
     {0x3813, 0x00},
     {0x3621, 0x04},
     {0x3604, 0x60},
@@ -653,6 +659,9 @@ static const uint16_t sensor_ov2710_init_table[][2] = {
     {0x518f, 0x00},
     {0x4301, 0xff},
     {0x4303, 0x00},
+    /* PLL/timing from ESP ov2710_mipi_1lane_24Minput_1920x1080_raw10_25fps
+     * (esp-video-components). Sequential 0x300f/0x3011 writes are required;
+     * the last 0x300f=0xc3 is RAW10 SELD5=/5. Do not stop at 0x8a. */
     {0x3a00, 0x78},
     {0x300f, 0x88},
     {0x3011, 0x28},
@@ -686,6 +695,9 @@ static const uint16_t sensor_ov2710_init_table[][2] = {
     {0x380e, 0x05},/*VTS H*/
     {0x380f, 0x2a},/*VTS L*/
     {0x4800, 0x24},
+    /* Beken VSI ISP owns AE. ESP leaves sensor AEC on (0x3a00=0x78). */
+    {0x3503, 0x03},
+    {0x3a00, 0x00},
     {OV2710_REG_DELAY, 0x02},
     {OV2710_REG_END, 0x00},
 };
@@ -711,6 +723,30 @@ static avdk_err_t ov2710_write_table(bk_camera_bus_t *bus, const uint16_t (*tabl
     return AVDK_ERR_OK;
 }
 
+static uint8_t ov2710_rd8(bk_camera_bus_t *bus, uint16_t reg)
+{
+    uint8_t v = 0;
+    (void)bus->read16(bus, reg, &v);
+    return v;
+}
+
+static void ov2710_dump_timing(bk_camera_bus_t *bus, const char *where)
+{
+    uint32_t vts = ((uint32_t)ov2710_rd8(bus, 0x380e) << 8) | ov2710_rd8(bus, 0x380f);
+    uint32_t hts = ((uint32_t)ov2710_rd8(bus, 0x380c) << 8) | ov2710_rd8(bus, 0x380d);
+    uint8_t e0 = ov2710_rd8(bus, 0x3500);
+    uint8_t e1 = ov2710_rd8(bus, 0x3501);
+    uint8_t e2 = ov2710_rd8(bus, 0x3502);
+    uint32_t exp_lines = ((uint32_t)(e0 & 0x0F) << 12) | ((uint32_t)e1 << 4) | (e2 >> 4);
+
+    LOGI("timing %s: VTS=%u (want %u) HTS=%u exp_lines=%u 3503=0x%02x 3a00=0x%02x\r\n",
+         where, (unsigned)vts, (unsigned)OV2710_VTS, (unsigned)hts,
+         (unsigned)exp_lines, ov2710_rd8(bus, 0x3503), ov2710_rd8(bus, 0x3a00));
+    LOGI("  PLL 3011=0x%02x 3010=0x%02x 300f=0x%02x 300e=0x%02x\r\n",
+         ov2710_rd8(bus, 0x3011), ov2710_rd8(bus, 0x3010),
+         ov2710_rd8(bus, 0x300f), ov2710_rd8(bus, 0x300e));
+}
+
 static avdk_err_t ov2710_init(bk_camera_sensor_ctlr_t *controller)
 {
     bk_camera_csi_sensor_t *csi_sensor = __containerof(controller, bk_camera_csi_sensor_t, ops);
@@ -725,6 +761,7 @@ static avdk_err_t ov2710_init(bk_camera_sensor_ctlr_t *controller)
         LOGE("%s: init table write failed\n", __func__);
         return ret;
     }
+    ov2710_dump_timing(bus, "init");
 
     bk_mipi_csi_phy_term_set(0x303, 0x808);
 
@@ -782,6 +819,8 @@ static avdk_err_t ov2710_stream_on(bk_camera_bus_t *bus)
     bus->write16(bus, 0x4201, 0x00);
     bus->write16(bus, 0x4202, 0x00);
     bus->write16(bus, OV2710_REG_STREAM, 0x02);
+    rtos_delay_milliseconds(40);
+    ov2710_dump_timing(bus, "stream_on");
     return AVDK_ERR_OK;
 }
 
@@ -839,8 +878,8 @@ static avdk_err_t ov2710_apply_mirror_flip(bk_camera_sensor_ctlr_t *controller)
     AVDK_RETURN_ON_FALSE(csi_sensor, AVDK_ERR_INVAL, TAG, "csi sensor is NULL");
     bk_camera_bus_t *bus = csi_sensor->config.bus;
 
-    /* NOTE: mirror/flip changes the Bayer phase; the ISP pub attr stays BGGR.
-     * Only use for orientation checks until phase handling is added. */
+    /* NOTE: mirror/flip also flips Bayer phase. ISP stays BGGR10.
+     * Do not tweak 0x3813: VOFFSET+1 breaks CSI 1080p. */
     uint8_t v = 0x80; /* 0x3818 reset value per init table */
     if (csi_sensor->data.hmirror)
     {
