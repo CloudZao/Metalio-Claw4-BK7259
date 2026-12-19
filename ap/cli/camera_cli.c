@@ -78,6 +78,7 @@ extern bk_err_t bk_isp_clock_enable(uint8_t enable);
 extern bk_display_ctlr_handle_t xzh_display_handle_get(void);
 void bk_gpu_driver_init(void);
 void bk_gpu_driver_deinit(void);
+uint32_t bk_gpu_vg_lite_apply_mem_config(uint32_t tess_width, uint32_t tess_height);
 
 /* V1.0 board: the two camera LDOs (RS3236-1.8 -> DVDD_1V8, RS3236-1.5 ->
  * AVDD_1V5) are enabled by net P24, "P24：1为开，0为关", 100K pull-downs
@@ -674,7 +675,7 @@ out:
 /* ------------------------------------------------------------------ */
 /* camera preview: ISP NV12 -> HPDMA 720x720 crop -> GPU 16-line      */
 /* vg_lite blit rotate(180) to RGB565 -> DPU. Strip stamped at y=600. */
-/* Tessellation heap stays CONFIG_VG_LITE_GPU_CONTIGUOUS_MEM_SZ.      */
+/* Tessellation heap size comes from bk_gpu_vg_lite_apply_mem_config(). */
 /* ------------------------------------------------------------------ */
 #define PREVIEW_ISP_W     1280
 #define PREVIEW_ISP_H     720
@@ -1004,12 +1005,20 @@ static bk_err_t preview_gpu_init(void)
 
     bk_gpu_driver_init();
     s_gpu_ready = 1;
-    s_gpu_flexa = bk_get_gpu_flexa_buffer(CONFIG_VG_LITE_GPU_CONTIGUOUS_MEM_SZ);
-    if (s_gpu_flexa == NULL) {
-        CAM_LOGE("gpu flexa alloc failed, size=%u\r\n",
-                 (unsigned)CONFIG_VG_LITE_GPU_CONTIGUOUS_MEM_SZ);
-        preview_gpu_deinit();
-        return BK_FAIL;
+    {
+        uint32_t vg_mem_sz = bk_gpu_vg_lite_apply_mem_config(0, 0);
+        if (vg_mem_sz == 0) {
+            CAM_LOGE("vg_lite mem config failed\r\n");
+            preview_gpu_deinit();
+            return BK_FAIL;
+        }
+        s_gpu_flexa = bk_get_gpu_flexa_buffer(vg_mem_sz);
+        if (s_gpu_flexa == NULL) {
+            CAM_LOGE("gpu flexa alloc failed, size=%u\r\n", (unsigned)vg_mem_sz);
+            preview_gpu_deinit();
+            return BK_FAIL;
+        }
+        CAM_LOGI("gpu tess heap %u bytes\r\n", (unsigned)vg_mem_sz);
     }
     vg_ret = vg_lite_set_buffer((uint8_t *)s_gpu_flexa);
     if (vg_ret == VG_LITE_SUCCESS) {
@@ -1026,9 +1035,8 @@ static bk_err_t preview_gpu_init(void)
         return BK_FAIL;
     }
     s_gpu_ready = 1;
-    CAM_LOGI("gpu rot180 ready: strip=%ux%u rgb565 tess=%u\r\n",
-             PREVIEW_OUT, PREVIEW_GPU_FLEXA_LINES,
-             (unsigned)CONFIG_VG_LITE_GPU_CONTIGUOUS_MEM_SZ);
+    CAM_LOGI("gpu rot180 ready: strip=%ux%u rgb565\r\n",
+             PREVIEW_OUT, PREVIEW_GPU_FLEXA_LINES);
     return BK_OK;
 }
 
@@ -1309,13 +1317,14 @@ static int preview_wait_first_frame(void)
     for (i = 0; i < 40; i++) {
         bk_isp_camera_frame_info_t info = {
             .channel = ISP_MP_CHN_ID,
+            .port_id = BK_ISP_CAMERA_INVALID_PORT_ID,
             .timeout = 50,
         };
 
         if (s_cam.ctlr == NULL) {
             return -1;
         }
-        if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_POP, &info) == AVDK_ERR_OK) {
+        if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_DQBUF, &info) == AVDK_ERR_OK) {
             (void)bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_QBUF, &info);
             CAM_LOGI("first ISP frame after %d tries\r\n", i + 1);
             return 0;
@@ -1329,13 +1338,14 @@ static void preview_drop_isp_frame(void)
 {
     bk_isp_camera_frame_info_t drop = {
         .channel = ISP_MP_CHN_ID,
+        .port_id = BK_ISP_CAMERA_INVALID_PORT_ID,
         .timeout = 50,
     };
 
     if (s_cam.ctlr == NULL) {
         return;
     }
-    if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_POP, &drop) == AVDK_ERR_OK) {
+    if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_DQBUF, &drop) == AVDK_ERR_OK) {
         (void)bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_QBUF, &drop);
     }
 }
@@ -1418,9 +1428,10 @@ static void preview_task(beken_thread_arg_t arg)
 
         bk_isp_camera_frame_info_t info = {
             .channel = ISP_MP_CHN_ID,
+            .port_id = BK_ISP_CAMERA_INVALID_PORT_ID,
             .timeout = 200,
         };
-        avdk_err_t r = bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_POP, &info);
+        avdk_err_t r = bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_DQBUF, &info);
         uint32_t t2 = rtos_get_time();
         if (r != AVDK_ERR_OK) {
             s_dst[slot].free = true;
@@ -1428,7 +1439,7 @@ static void preview_task(beken_thread_arg_t arg)
         }
         acc_pop += t2 - t1;
 
-        if (preview_crop_center_dma(info.frame_addr, s_nv12_work) != BK_OK) {
+        if (preview_crop_center_dma(info.addr, s_nv12_work) != BK_OK) {
             bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_QBUF, &info);
             s_dst[slot].free = true;
             dropped++;
@@ -1567,7 +1578,7 @@ static void camera_preview_on(void)
 
     /* 2b. hand the MP channel to this zero-copy consumer: without this the
      * channel reader thread keeps draining the same ring and races the
-     * FRAME_POP loop (frames rot in the unread read-queue -> flicker) */
+     * FRAME_DQBUF loop (frames rot in the unread read-queue -> flicker) */
     uint8_t ch = ISP_MP_CHN_ID;
     if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_CHANNEL_ACQUIRE, &ch) != AVDK_ERR_OK) {
         CAM_LOGE("channel acquire failed\r\n");
@@ -1922,12 +1933,13 @@ int cli_app_camera_nn_pop(uint8_t **nv12, uint32_t timeout_ms)
     }
     os_memset(&s_nn_info, 0, sizeof(s_nn_info));
     s_nn_info.channel = ISP_MP_CHN_ID;
+    s_nn_info.port_id = BK_ISP_CAMERA_INVALID_PORT_ID;
     s_nn_info.timeout = timeout_ms;
-    if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_POP, &s_nn_info) != AVDK_ERR_OK) {
+    if (bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_DQBUF, &s_nn_info) != AVDK_ERR_OK) {
         return -1;
     }
     s_nn_held = true;
-    *nv12 = (uint8_t *)(uintptr_t)s_nn_info.frame_addr;
+    *nv12 = (uint8_t *)(uintptr_t)s_nn_info.addr;
     return 0;
 }
 
@@ -1957,6 +1969,7 @@ static void camera_ui_task(beken_thread_arg_t arg)
         int i;
         bk_isp_camera_frame_info_t info = {
             .channel = ISP_MP_CHN_ID,
+            .port_id = BK_ISP_CAMERA_INVALID_PORT_ID,
             .timeout = 200,
         };
         avdk_err_t r;
@@ -1978,27 +1991,27 @@ static void camera_ui_task(beken_thread_arg_t arg)
             rtos_delay_milliseconds(2);
             continue;
         }
-        r = bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_POP, &info);
+        r = bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_DQBUF, &info);
         if (r != AVDK_ERR_OK) {
             n_pop_fail++;
             s_dst[slot].free = true;
             goto stat;
         }
         n_pop_ok++;
-        if (preview_crop_center_dma(info.frame_addr, s_nv12_work) != BK_OK) {
+        if (preview_crop_center_dma(info.addr, s_nv12_work) != BK_OK) {
             (void)bk_isp_camera_ctlr_ioctl(s_cam.ctlr, BK_CAM_IOCTL_FRAME_QBUF, &info);
             s_dst[slot].free = true;
             n_dma_fail++;
             goto stat;
         }
         {
-            int src_y = preview_y_avg((const uint8_t *)(uintptr_t)info.frame_addr,
+            int src_y = preview_y_avg((const uint8_t *)(uintptr_t)info.addr,
                                       PREVIEW_ISP_W * PREVIEW_ISP_H);
             int dst_y = preview_y_avg(s_nv12_work,
                                       (uint32_t)PREVIEW_OUT * PREVIEW_OUT);
 
             if (dst_y < 24 && src_y > 28) {
-                preview_cpu_crop(info.frame_addr, s_nv12_work);
+                preview_cpu_crop(info.addr, s_nv12_work);
                 if (n_loop == 0) {
                     CAM_LOGI("HPDMA dest black (srcY=%d dstY=%d), CPU crop\r\n",
                              src_y, dst_y);

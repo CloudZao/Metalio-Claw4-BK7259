@@ -778,8 +778,9 @@ static avdk_err_t ov2710_set_ppi(bk_camera_sensor_ctlr_t *controller, uint16_t w
         return AVDK_ERR_INVAL;
     }
 
-    /* RAW10 CSI-2 data type; window/timing already in the init table. */
-    bk_mipi_csi_controller_init(width, height, 0x2b);
+    /* RAW10 CSI-2 data type; window/timing already in the init table.
+     * OV2710 on this board uses 1 data lane. */
+    bk_mipi_csi_controller_init(width, height, 0x2b, 1);
     ov2710_csi_set_lane_num(1);
 
     csi_sensor->data.width = width;
