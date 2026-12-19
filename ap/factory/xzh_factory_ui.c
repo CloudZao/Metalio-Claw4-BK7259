@@ -1,6 +1,7 @@
 /*
- * Factory bring-up UI: camera preview / rec 10s / play PCM tracks,
- * plus USB MSC auto-start at boot. Rec/play borrow the SD card from MSC.
+ * Factory bring-up UI: camera preview / rec 10s / play PCM tracks / face
+ * learn+recognize, plus USB MSC auto-start at boot.
+ * Rec/play/face borrow the SD card from MSC.
  */
 #include <os/os.h>
 #include <os/mem.h>
@@ -8,6 +9,9 @@
 #include <common/bk_err.h>
 #include <components/log.h>
 #include "xzh_factory.h"
+#if CONFIG_XZH_FACE_RECOG
+#include "xzh_face.h"
+#endif
 
 #if CONFIG_LVGL
 #include "lvgl.h"
@@ -32,6 +36,10 @@ enum {
     XZH_JOB_PLAY_OPEN,
     XZH_JOB_PLAY_CLOSE,
     XZH_JOB_PLAY,           /* index in bits 8..15 */
+    XZH_JOB_FACE_OPEN,
+    XZH_JOB_FACE_CLOSE,
+    XZH_JOB_FACE_LEARN,
+    XZH_JOB_FACE_RECOG,
 };
 
 typedef struct {
@@ -58,6 +66,11 @@ static lv_obj_t *s_play_page;
 static lv_obj_t *s_btn_cam;
 static lv_obj_t *s_btn_rec;
 static lv_obj_t *s_btn_play;
+static lv_obj_t *s_btn_face;
+static lv_obj_t *s_face_page;
+static lv_obj_t *s_btn_learn;
+static lv_obj_t *s_btn_recog;
+static lv_obj_t *s_btn_face_back;
 static lv_obj_t *s_btn_track[XZH_NTRACK];
 static lv_obj_t *s_btn_back;
 static beken_queue_t s_job_q;
@@ -104,6 +117,10 @@ static void ui_set_busy(bool busy)
     btn_set_busy(s_btn_cam, busy);
     btn_set_busy(s_btn_rec, busy);
     btn_set_busy(s_btn_play, busy);
+    btn_set_busy(s_btn_face, busy);
+    btn_set_busy(s_btn_learn, busy);
+    btn_set_busy(s_btn_recog, busy);
+    btn_set_busy(s_btn_face_back, busy);
     btn_set_busy(s_btn_back, busy);
     for (i = 0; i < XZH_NTRACK; i++) {
         btn_set_busy(s_btn_track[i], busy);
@@ -119,6 +136,9 @@ static void ui_show_home(void)
     lv_vendor_disp_lock();
     lv_obj_remove_flag(s_home, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_play_page, LV_OBJ_FLAG_HIDDEN);
+    if (s_face_page) {
+        lv_obj_add_flag(s_face_page, LV_OBJ_FLAG_HIDDEN);
+    }
     lv_vendor_disp_unlock();
 }
 
@@ -130,6 +150,21 @@ static void ui_show_play(void)
     lv_vendor_disp_lock();
     lv_obj_add_flag(s_home, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_play_page, LV_OBJ_FLAG_HIDDEN);
+    if (s_face_page) {
+        lv_obj_add_flag(s_face_page, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_vendor_disp_unlock();
+}
+
+static void ui_show_face(void)
+{
+    if (s_face_page == NULL) {
+        return;
+    }
+    lv_vendor_disp_lock();
+    lv_obj_add_flag(s_home, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_play_page, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_face_page, LV_OBJ_FLAG_HIDDEN);
     lv_vendor_disp_unlock();
 }
 
@@ -159,6 +194,30 @@ static void on_play_open(lv_event_t *e)
 {
     LV_UNUSED(e);
     post_job(XZH_JOB_PLAY_OPEN);
+}
+
+static void on_face_open(lv_event_t *e)
+{
+    LV_UNUSED(e);
+    post_job(XZH_JOB_FACE_OPEN);
+}
+
+static void on_face_back(lv_event_t *e)
+{
+    LV_UNUSED(e);
+    post_job(XZH_JOB_FACE_CLOSE);
+}
+
+static void on_face_learn(lv_event_t *e)
+{
+    LV_UNUSED(e);
+    post_job(XZH_JOB_FACE_LEARN);
+}
+
+static void on_face_recog(lv_event_t *e)
+{
+    LV_UNUSED(e);
+    post_job(XZH_JOB_FACE_RECOG);
 }
 
 static void on_play_back(lv_event_t *e)
@@ -221,12 +280,14 @@ void xzh_factory_ui_init(void)
 
     s_home = make_page(scr);
     make_title(s_home, "xingzhi-ai-395");
-    s_btn_cam = make_btn(s_home, "Camera preview", 520, 110, on_cam, NULL);
-    lv_obj_align(s_btn_cam, LV_ALIGN_CENTER, 0, -140);
-    s_btn_rec = make_btn(s_home, "Record 10s", 520, 110, on_rec, NULL);
-    lv_obj_align(s_btn_rec, LV_ALIGN_CENTER, 0, 0);
-    s_btn_play = make_btn(s_home, "Play", 520, 110, on_play_open, NULL);
-    lv_obj_align(s_btn_play, LV_ALIGN_CENTER, 0, 140);
+    s_btn_cam = make_btn(s_home, "Camera", 250, 110, on_cam, NULL);
+    lv_obj_align(s_btn_cam, LV_ALIGN_CENTER, -138, -80);
+    s_btn_face = make_btn(s_home, "Face", 250, 110, on_face_open, NULL);
+    lv_obj_align(s_btn_face, LV_ALIGN_CENTER, 138, -80);
+    s_btn_rec = make_btn(s_home, "Record 10s", 250, 110, on_rec, NULL);
+    lv_obj_align(s_btn_rec, LV_ALIGN_CENTER, -138, 80);
+    s_btn_play = make_btn(s_home, "Play", 250, 110, on_play_open, NULL);
+    lv_obj_align(s_btn_play, LV_ALIGN_CENTER, 138, 80);
 
     s_play_page = make_page(scr);
     lv_obj_add_flag(s_play_page, LV_OBJ_FLAG_HIDDEN);
@@ -243,6 +304,16 @@ void xzh_factory_ui_init(void)
     }
     s_btn_back = make_btn(s_play_page, "Back", 520, 90, on_play_back, NULL);
     lv_obj_align(s_btn_back, LV_ALIGN_CENTER, 0, 180);
+
+    s_face_page = make_page(scr);
+    lv_obj_add_flag(s_face_page, LV_OBJ_FLAG_HIDDEN);
+    make_title(s_face_page, "Face");
+    s_btn_learn = make_btn(s_face_page, "Learn", 520, 110, on_face_learn, NULL);
+    lv_obj_align(s_btn_learn, LV_ALIGN_CENTER, 0, -80);
+    s_btn_recog = make_btn(s_face_page, "Recognize", 520, 110, on_face_recog, NULL);
+    lv_obj_align(s_btn_recog, LV_ALIGN_CENTER, 0, 50);
+    s_btn_face_back = make_btn(s_face_page, "Back", 520, 90, on_face_back, NULL);
+    lv_obj_align(s_btn_face_back, LV_ALIGN_CENTER, 0, 180);
 
     s_status = lv_label_create(scr);
     lv_label_set_text(s_status, "starting...");
@@ -423,6 +494,72 @@ static void do_play(uint32_t idx)
     ui_set_busy(false);
 }
 
+#if CONFIG_XZH_FACE_RECOG
+static void do_face_open(void)
+{
+    ui_set_busy(true);
+    s_msc_was_up = cli_app_msc_is_up();
+    if (fatfs_borrow() != 0) {
+        ui_set_status("MSC off failed");
+        ui_set_busy(false);
+        return;
+    }
+    if (cli_app_storage_ensure_mounted() != 0) {
+        ui_set_status("SD mount failed");
+        fatfs_restore_msc(s_msc_was_up);
+        ui_set_busy(false);
+        return;
+    }
+    ui_show_face();
+    ui_set_status("loading models...");
+    if (xzh_face_init() != 0) {
+        ui_set_status(xzh_face_status()[0] ? xzh_face_status() : "model load failed");
+        ui_set_busy(false);
+        return;
+    }
+    ui_set_status("Learn or Recognize");
+    ui_set_busy(false);
+}
+
+static void do_face_close(void)
+{
+    ui_set_busy(true);
+    xzh_face_deinit();
+    fatfs_restore_msc(s_msc_was_up);
+    ui_show_home();
+    ui_set_status(cli_app_msc_is_up() ? "USB disk ready" : "ready");
+    ui_set_busy(false);
+}
+
+static void do_face_session(xzh_face_mode_t mode)
+{
+    ui_set_busy(true);
+    if (!s_sd_borrowed) {
+        s_msc_was_up = cli_app_msc_is_up();
+        if (fatfs_borrow() != 0) {
+            ui_set_status("MSC off failed");
+            ui_set_busy(false);
+            return;
+        }
+        if (cli_app_storage_ensure_mounted() != 0) {
+            ui_set_status("SD mount failed");
+            fatfs_restore_msc(s_msc_was_up);
+            ui_set_busy(false);
+            return;
+        }
+    }
+    ui_set_status(mode == XZH_FACE_MODE_LEARN ? "learn: tap OK to save" :
+                  "recognize...");
+    if (xzh_face_run_session(mode) != 0) {
+        ui_set_status(xzh_face_status()[0] ? xzh_face_status() : "face failed");
+        ui_set_busy(false);
+        return;
+    }
+    ui_set_status(xzh_face_status()[0] ? xzh_face_status() : "ready");
+    ui_set_busy(false);
+}
+#endif
+
 static void worker(void *arg)
 {
     (void)arg;
@@ -457,6 +594,20 @@ static void worker(void *arg)
         case XZH_JOB_PLAY:
             do_play(job >> 8);
             break;
+#if CONFIG_XZH_FACE_RECOG
+        case XZH_JOB_FACE_OPEN:
+            do_face_open();
+            break;
+        case XZH_JOB_FACE_CLOSE:
+            do_face_close();
+            break;
+        case XZH_JOB_FACE_LEARN:
+            do_face_session(XZH_FACE_MODE_LEARN);
+            break;
+        case XZH_JOB_FACE_RECOG:
+            do_face_session(XZH_FACE_MODE_RECOGNIZE);
+            break;
+#endif
         default:
             break;
         }
@@ -472,7 +623,7 @@ void xzh_factory_start(void)
         LOGE("job queue failed\r\n");
         return;
     }
-    if (rtos_create_thread(&s_worker, 5, "xzh_ui", worker, 8192, NULL) != BK_OK) {
+    if (rtos_create_thread(&s_worker, 5, "xzh_ui", worker, 24576, NULL) != BK_OK) {
         LOGE("worker thread failed\r\n");
         return;
     }

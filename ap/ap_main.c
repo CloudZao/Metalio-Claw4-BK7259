@@ -32,6 +32,18 @@
 #include <driver/gpio.h>
 #include "gpio_driver.h"
 #include "xzh_factory.h"
+#include "xzh_home.h"
+#include "xzh_net.h"
+#include "xzh_xiaozhi.h"
+#include "xzh_font.h"
+#include "xzh_set.h"
+#include "xzh_boot.h"
+#include "xzh_mon.h"
+#include "xzh_pwr.h"
+#if CONFIG_XIAOZHI_BQ27220
+#include "bq27220_app.h"
+#endif
+#include "cx25601n.h"
 
 #define TAG "xzh395"
 
@@ -47,6 +59,7 @@ extern int cli_app_camera_init(void);
 extern int cli_app_btgpio_init(void);
 extern int cli_app_storage_init(void);
 extern int cli_app_audio_init(void);
+extern int xzh_face_cli_init(void);
 extern int cli_app_bq27220_init(void);
 
 /*
@@ -67,7 +80,6 @@ static void bk_lodoen_enable(void)
 
 /* Board pins (from schematic, see file header) */
 #define BOARD_LCD_RST_PIN       GPIO_5
-#define BOARD_LCD_BL_PIN        GPIO_7
 /* GPIO51 = PU2 (XC6220) enable -> SX_3V3 rail powering the LCD module +
  * GT911 + camera + sensors. Active high ("GPIO51：1为开，0为关").
  * Without this rail the panel ignores every DSI command (black screen)
@@ -90,6 +102,11 @@ bk_display_ctlr_handle_t xzh_display_handle_get(void)
     return g_disp_ctx ? g_disp_ctx->dpu_ctlr_handle : NULL;
 }
 
+bk_avdk_lcd_panel_handle_t xzh_display_panel_get(void)
+{
+    return g_disp_ctx ? g_disp_ctx->panel_handle : NULL;
+}
+
 static void bk_xzh_flush_cb(void *args, void *frame_buffer, int (*cb)(void *args))
 {
     bk_display_flush(args, frame_buffer, cb);
@@ -98,8 +115,54 @@ static void bk_xzh_flush_cb(void *args, void *frame_buffer, int (*cb)(void *args
 #if CONFIG_LVGL
 static void xzh_ui_init(void)
 {
-    xzh_factory_ui_init();
+    xzh_set_boot();
+    xzh_home_ui_init();
 }
+
+/* I2C + saved WiFi/PPP only. The 5 MB TTF stays off this path so it
+ * cannot steal PSRAM from H264/GPU while the boot clip owns the DPU. */
+static void boot_prep(beken_thread_arg_t arg)
+{
+    beken_semaphore_t *done = (beken_semaphore_t *)arg;
+
+    xzh_net_boot_apply();
+#if CONFIG_XIAOZHI_BQ27220
+    (void)bq27220_init();
+#endif
+    (void)cx25601n_init();
+    if (done != NULL) {
+        rtos_set_semaphore(done);
+    }
+    rtos_delete_thread(NULL);
+}
+
+static void boot_prep_inline(void)
+{
+    xzh_net_boot_apply();
+#if CONFIG_XIAOZHI_BQ27220
+    (void)bq27220_init();
+#endif
+    (void)cx25601n_init();
+}
+
+static void font_apply_async(void *p)
+{
+    (void)p;
+    if (xzh_font_using_ttf()) {
+        xzh_home_reload();
+    }
+}
+
+static void font_thread(void *arg)
+{
+    (void)arg;
+    xzh_font_load();
+    if (xzh_font_using_ttf()) {
+        (void)lv_async_call(font_apply_async, NULL);
+    }
+    rtos_delete_thread(NULL);
+}
+
 #endif /* CONFIG_LVGL */
 
 static bk_err_t lvgl_app_xzh_init(void)
@@ -153,12 +216,8 @@ static bk_err_t lvgl_app_xzh_init(void)
     AVDK_GOTO_ON_ERROR(bk_display_init(g_disp_ctx->dpu_ctlr_handle), err, TAG, "display init err\n");
     AVDK_GOTO_ON_ERROR(bk_display_open(g_disp_ctx->dpu_ctlr_handle), err, TAG, "display open err\n");
 
-    /* enable backlight (GPIO7, on/off control; PWM dimming can be added later) */
-    gpio_dev_unmap(BOARD_LCD_BL_PIN);
-    BK_LOG_ON_ERR(bk_gpio_enable_output(BOARD_LCD_BL_PIN));
-    BK_LOG_ON_ERR(bk_gpio_pull_up(BOARD_LCD_BL_PIN));
-    bk_gpio_set_capacity(BOARD_LCD_BL_PIN, GPIO_DRIVER_CAPACITY_3);  // Enhance GPIO Driver Capacity
-    bk_gpio_set_output_high(BOARD_LCD_BL_PIN);
+    /* GPIO7 LCD_BL: PWM 25 kHz, start at 100% until settings apply. */
+    xzh_set_bl_init();
 
     lv_vnd_config.width = WIDTH;
     lv_vnd_config.height = HEIGHT;
@@ -189,12 +248,69 @@ static bk_err_t lvgl_app_xzh_init(void)
     drv_tp_open(lv_vnd_config.width, lv_vnd_config.height, TP_MIRROR_NONE);
 #endif
 
+    /* Clip first so SD is not shared with the 5 MB TTF. Prep is I2C/net
+     * only. Icons decode after H264 frees its slabs. TTF loads after
+     * LVGL is on screen, then home_reload swaps in Chinese. */
+    (void)cli_app_storage_ensure_mounted();
+    {
+        beken_semaphore_t prep_done;
+        beken_thread_t th = NULL;
+        int sem_ok = (rtos_init_semaphore(&prep_done, 1) == BK_OK);
+        int spawned = 0;
+
+        if (sem_ok &&
+            rtos_create_psram_thread(&th, 5, "xzh_bprep", boot_prep,
+                                     8192, &prep_done) == BK_OK) {
+            spawned = 1;
+        }
+        (void)xzh_boot_play();
+        if (spawned) {
+            rtos_get_semaphore(&prep_done, BEKEN_WAIT_FOREVER);
+        } else {
+            boot_prep_inline();
+        }
+        if (sem_ok) {
+            rtos_deinit_semaphore(&prep_done);
+        }
+    }
+    /* One full RGB565 frame, so the layer is no longer the compressed
+     * video buffer when LVGL starts sending 128-line strips. The buffer
+     * belongs to LVGL, so the free callback stays NULL. */
+    if (g_disp_ctx->dpu_ctlr_handle != NULL && lv_vnd_config.frame_buffer[0] != NULL) {
+        os_memset(lv_vnd_config.frame_buffer[0], 0, frame_buffer_size);
+        if (bk_display_flush(g_disp_ctx->dpu_ctlr_handle,
+                             lv_vnd_config.frame_buffer[0], NULL) == AVDK_ERR_OK) {
+            rtos_delay_milliseconds(40);
+        }
+    }
+    xzh_home_prepare();
+
     lv_vendor_disp_lock();
     xzh_ui_init();
     lv_vendor_disp_unlock();
 
     lv_vendor_start();
-    xzh_factory_start();
+    rtos_delay_milliseconds(50);
+    xzh_set_apply_bri();
+    {
+        beken_thread_t font_th = NULL;
+
+        if (rtos_create_psram_thread(&font_th, 4, "xzh_font", font_thread,
+                                     16384, NULL) != BK_OK) {
+            xzh_font_load();
+            if (xzh_font_using_ttf()) {
+                lv_vendor_disp_lock();
+                xzh_home_reload();
+                lv_vendor_disp_unlock();
+            }
+        }
+    }
+    xzh_xiaozhi_boot();
+    xzh_mon_start();
+    xzh_pwr_start();
+    /* Factory UI stays in the tree for the bring-up buttons, but it is not
+     * the boot screen. Its worker also starts USB MSC, which unmounts the
+     * card the home icons are read from. */
 
     return BK_OK;
 
@@ -277,6 +393,7 @@ int main(void)
     cli_app_btgpio_init();
     cli_app_storage_init();
     cli_app_audio_init();
+    xzh_face_cli_init();
 #if CONFIG_XIAOZHI_BQ27220
     cli_app_bq27220_init();
 #endif
