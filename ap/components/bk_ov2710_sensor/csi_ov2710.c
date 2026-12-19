@@ -382,12 +382,11 @@ static int OV2710_SetStream(ISP_PORT IspPort, vsi_bool_t stream)
         return BK_FAIL;
     }
 
-    if (stream) {
-        OV2710_WriteReg(IspPort, OV2710_REG_STREAM, 0x02);
-    } else {
-        OV2710_WriteReg(IspPort, OV2710_REG_STREAM, 0x42);
-    }
-
+    /* Software flag only, same as csi_gc2053. VSI calls this with stream=0
+     * from pfnSensorInit during port_init, which sits AFTER set_format and
+     * BEFORE EnablePort. Writing 0x3008=0x42 here sleeps the sensor and the
+     * MP arm probe then gets 0 frames. Hardware stream is owned by
+     * ov2710_stream_on() / ov2710_ctrl cmd 2/3. */
     pOV2710Dev->stream = stream;
 
     return BK_OK;
@@ -815,11 +814,12 @@ static avdk_err_t ov2710_set_fps(bk_camera_sensor_ctlr_t *controller, uint16_t f
 
 static avdk_err_t ov2710_stream_on(bk_camera_bus_t *bus)
 {
-    /* 0x4201/0x4202: MIPI frame-sync padding, mirrors the ESP set_stream(1) */
+    /* 0x4201/0x4202: MIPI frame-sync padding, mirrors the ESP set_stream(1).
+     * No delay: EnablePort must follow immediately so CSI does not lock
+     * mid-frame (0x0C size errors / green-purple NV12). */
     bus->write16(bus, 0x4201, 0x00);
     bus->write16(bus, 0x4202, 0x00);
     bus->write16(bus, OV2710_REG_STREAM, 0x02);
-    rtos_delay_milliseconds(40);
     ov2710_dump_timing(bus, "stream_on");
     return AVDK_ERR_OK;
 }
@@ -831,10 +831,12 @@ static avdk_err_t ov2710_set_format(bk_camera_sensor_ctlr_t *controller, bk_came
     AVDK_RETURN_ON_FALSE(format, AVDK_ERR_INVAL, TAG, "format is NULL");
     ov2710_set_ppi(controller, format->width, format->height);
     ov2710_set_fps(controller, format->fps);
+    /* Match csi_gc2053: CSI reset while the sensor stays in LP-11. Stream
+     * starts after port_init (VSI SetMode / AE) and immediately before
+     * EnablePort. Streaming here leaves ~80ms of HS before EnablePort and
+     * CSI locks mid-frame (0x0C / green-purple NV12). */
     bk_mipi_csi_controller_reset();
     ov2710_csi_set_lane_num(1);
-    ov2710_stream_on(csi_sensor->config.bus);
-    rtos_delay_milliseconds(20);
     return AVDK_ERR_OK;
 }
 
@@ -866,7 +868,7 @@ static avdk_err_t ov2710_ctrl(bk_camera_sensor_ctlr_t *controller, uint8_t cmd, 
 
     if (cmd == 3) // resume from standby, stream start
     {
-        bus->write16(bus, OV2710_REG_STREAM, 0x02);
+        ov2710_stream_on(bus);
     }
 
     return AVDK_ERR_OK;

@@ -9,7 +9,8 @@ typedef struct {
     uint16_t voltage_mv;       // Voltage()，mV
     int16_t  current_ma;       // Current()，mA，正充负放
     int16_t  avg_current_ma;   // AverageCurrent()，mA
-    uint16_t soc_percent;      // RelativeStateOfCharge()，%
+    uint16_t soc_percent;      // RelativeStateOfCharge()，未标定，勿给 UI
+    uint8_t  ui_percent;       // 3.3–4.2 V 线性 SOC（对齐 ESP Bq27220Gauge）
     uint16_t soh_percent;      // StateOfHealth()，%
     uint16_t remain_mah;       // RemainingCapacity()，mAh
     uint16_t full_mah;         // FullChargeCapacity()，mAh

@@ -37,6 +37,42 @@ uint8_t g_modem_at_rsp_buf[AT_RSP_LEN_MAX];           /* Buffer for storing AT c
 uint8_t g_modem_at_rsp_segment_cnt = 0;               /* Counter for response segments */
 uint32_t g_modem_at_rsp_len = 0;                      /* Length of received response */
 uint32_t g_modem_at_rsp_timer_ms_to = AT_RSP_TIMER_MS_TOTAL; /* Current timeout value */
+static volatile int s_at_factory_hold;
+/* 0 = external socket, 1 = soldered card. App sets this before modem init. */
+static volatile uint8_t s_boot_sim_slot = 1;
+
+/* Side buffer for location AT (WiFi scan does not fit in 256 bytes and
+ * arrives in more than 3 UART chunks). Filled only while s_cap_on.
+ * PPP echo frames still arrive on this UART after +++. They contain
+ * 0x00, and a C-string search would stop before OK / +ECBCINFO. */
+#define AT_CAP_MAX 8192
+static char *s_cap;
+static volatile uint32_t s_cap_len;
+static volatile int s_cap_on;
+static volatile int s_csq = -1;
+
+void bk_modem_at_factory_hold(int enable)
+{
+	s_at_factory_hold = enable ? 1 : 0;
+}
+
+int bk_modem_at_factory_held(void)
+{
+	return s_at_factory_hold;
+}
+
+void bk_modem_at_set_boot_slot(uint8_t slot)
+{
+	if (slot > 1) {
+		return;
+	}
+	s_boot_sim_slot = slot;
+}
+
+uint8_t bk_modem_at_boot_slot(void)
+{
+	return s_boot_sim_slot;
+}
 
 /**
  * @brief Parse arguments from AT command response
@@ -139,8 +175,90 @@ static void bk_modem_at_timeout_cb(void* larg, void* rarg)
  *        This function accumulates received AT command response segments
  *        into the global response buffer, with bounds checking to prevent overflow.
  */
+static const char *cap_find(const char *hay, uint32_t hay_len, const char *needle)
+{
+	uint32_t nlen;
+	uint32_t i;
+
+	if (hay == NULL || needle == NULL)
+	{
+		return NULL;
+	}
+	nlen = os_strlen(needle);
+	if (nlen == 0 || hay_len < nlen)
+	{
+		return NULL;
+	}
+	for (i = 0; i + nlen <= hay_len; i++)
+	{
+		if (os_memcmp(hay + i, needle, nlen) == 0)
+		{
+			return hay + i;
+		}
+	}
+	return NULL;
+}
+
+/* Copy AT text. A 0x7E ... 0x7E span is one PPP frame and is dropped.
+ * Bare 0x00 bytes are skipped so the buffer stays a C string. */
+static void cap_append(const uint8_t *p, uint32_t len)
+{
+	uint32_t i = 0;
+
+	while (i < len && s_cap_len + 1 < AT_CAP_MAX)
+	{
+		uint32_t start;
+		uint32_t n;
+		uint32_t room;
+
+		if (p[i] == 0x7E)
+		{
+			uint32_t j = i + 1;
+
+			while (j < len && p[j] != 0x7E)
+			{
+				j++;
+			}
+			if (j >= len)
+			{
+				break;
+			}
+			i = j + 1;
+			continue;
+		}
+		if (p[i] == 0x00)
+		{
+			i++;
+			continue;
+		}
+		start = i;
+		while (i < len && p[i] != 0x7E && p[i] != 0x00)
+		{
+			i++;
+		}
+		n = i - start;
+		room = AT_CAP_MAX - 1 - s_cap_len;
+		if (n > room)
+		{
+			n = room;
+		}
+		if (n > 0)
+		{
+			os_memcpy(s_cap + s_cap_len, p + start, n);
+			s_cap_len += n;
+			s_cap[s_cap_len] = '\0';
+		}
+	}
+}
+
 void bk_modem_at_rcv_resp(const char *resp,uint32_t len)
 {
+	if (s_cap_on && s_cap != NULL && resp != NULL && len > 0)
+	{
+		cap_append((const uint8_t *)resp, len);
+		return;
+	}
+
 	if(len>=AT_RSP_LEN_MAX)
 	{
 		BK_MODEM_LOGI("rcv len err len %\r\n",len);
@@ -284,6 +402,85 @@ bk_err_t bk_modem_at_cmd_send(const char *cmd, uint8_t max_retry, uint32_t timeo
 	return bk_modem_at_cmd_send_internal(cmd, max_retry, timeout, false);
 }
 
+bk_err_t bk_modem_at_exchange(const char *cmd, char *out, uint32_t out_sz,
+                              uint32_t timeout_ms)
+{
+	uint32_t waited = 0;
+	uint32_t n;
+	const char *hit = NULL;
+
+	if (cmd == NULL || out == NULL || out_sz < 2)
+	{
+		return BK_FAIL;
+	}
+	out[0] = '\0';
+	if (s_cap == NULL)
+	{
+		s_cap = (char *)os_malloc(AT_CAP_MAX);
+		if (s_cap == NULL)
+		{
+			return BK_FAIL;
+		}
+	}
+	s_cap_len = 0;
+	s_cap[0] = '\0';
+	s_cap_on = 1;
+	bk_modem_dte_send_data_uart((uint32_t)os_strlen(cmd), (uint8_t *)cmd, AT_CMD_MODE);
+	while (waited < timeout_ms)
+	{
+		rtos_delay_milliseconds(100);
+		waited += 100;
+		if (s_cap_len == 0)
+		{
+			continue;
+		}
+		hit = cap_find(s_cap, s_cap_len, "OK");
+		if (hit == NULL)
+		{
+			hit = cap_find(s_cap, s_cap_len, "ERROR");
+		}
+		if (hit == NULL)
+		{
+			hit = cap_find(s_cap, s_cap_len, "CONNECT");
+		}
+		if (hit == NULL)
+		{
+			hit = cap_find(s_cap, s_cap_len, "NO CARRIER");
+		}
+		if (hit == NULL)
+		{
+			hit = cap_find(s_cap, s_cap_len, "BUSY");
+		}
+		if (hit == NULL)
+		{
+			hit = cap_find(s_cap, s_cap_len, "NO ANSWER");
+		}
+		if (hit != NULL)
+		{
+			rtos_delay_milliseconds(200);
+			break;
+		}
+	}
+	s_cap_on = 0;
+	rtos_delay_milliseconds(20);
+	n = s_cap_len;
+	if (n >= out_sz)
+	{
+		n = out_sz - 1;
+	}
+	if (n > 0)
+	{
+		os_memcpy(out, s_cap, n);
+	}
+	out[n] = '\0';
+	if (cap_find(out, n, "OK") != NULL || cap_find(out, n, "CONNECT") != NULL ||
+	    cap_find(out, n, "+EC") != NULL)
+	{
+		return BK_OK;
+	}
+	return BK_FAIL;
+}
+
 /**
  * @brief Check if modem is ready by sending AT command
  * @return BK_OK if modem responds, BK_FAIL otherwise
@@ -384,55 +581,88 @@ bk_err_t bk_modem_at_get_operator_name(void)
  * @return BK_OK if SIM is ready (no PIN required or PIN entered), BK_FAIL otherwise
  *        This function checks if the module waits for entering the PIN code.
  */
-static bool bk_modem_rsp_is_internal_slot(void)
+static int at_buf_has_ok(const char *rsp)
 {
-	const char *rsp = (const char *)g_modem_at_rsp_buf;
-
-	return (os_strstr(rsp, "\"SimSlot\",1") != NULL) ||
-	       (os_strstr(rsp, "\"SimSlot\", 1") != NULL);
+	return (rsp != NULL) && (os_strstr(rsp, "OK") != NULL);
 }
 
-/* Reference (ESP32-P4 UartEthModem / network screen): internal card is
- * SimSlot 1. Radio must be down around the slot change.
- *   AT+CFUN=0
- *   AT+ECSIMCFG=SimSlot,1
- *   AT+CFUN=1
- * Slot is stored in the module, so a later check only queries. */
-bk_err_t bk_modem_at_select_internal_sim(void)
+static bool bk_modem_rsp_is_sim_slot_buf(const char *rsp, uint8_t slot)
 {
-	if (BK_OK == bk_modem_at_cmd_send(AT_ECSIMCFG_Q, 2, 5000))
+	char key[20];
+	char key_sp[20];
+
+	if (rsp == NULL || slot > 1) {
+		return false;
+	}
+	os_snprintf(key, sizeof(key), "\"SimSlot\",%u", (unsigned)slot);
+	os_snprintf(key_sp, sizeof(key_sp), "\"SimSlot\", %u", (unsigned)slot);
+	return (os_strstr(rsp, key) != NULL) || (os_strstr(rsp, key_sp) != NULL);
+}
+
+/* PPP data on this UART poisons the 256-byte cmd_send parser (OK is in
+ * the stream, but the C-string view is garbage). Use exchange so CFUN /
+ * SimSlot actually get sent and OK is found in the 8KB side buffer.
+ * Reference (ESP32-P4 cell_4g_test): radio down around the slot change.
+ *   AT+CFUN=0
+ *   AT+ECSIMCFG=SimSlot,X
+ *   AT+CFUN=1
+ * 0 = external socket, 1 = soldered internal card. */
+bk_err_t bk_modem_at_select_sim(uint8_t slot)
+{
+	char rsp[1024];
+	const char *set_cmd;
+
+	if (slot > 1) {
+		return BK_FAIL;
+	}
+	set_cmd = (slot == 0) ? AT_ECSIMCFG_SLOT0 : AT_ECSIMCFG_SLOT1;
+	os_memset(rsp, 0, sizeof(rsp));
+
+	if (bk_modem_at_exchange(AT_ECSIMCFG_Q, rsp, sizeof(rsp), 5000) == BK_OK)
 	{
-		BK_MODEM_LOGI("ECSIMCFG?, rsp:%s\r\n", g_modem_at_rsp_buf);
-		if (bk_modem_rsp_is_internal_slot())
+		BK_MODEM_LOGI("ECSIMCFG?, rsp:%s\r\n", rsp);
+		if (bk_modem_rsp_is_sim_slot_buf(rsp, slot))
 		{
 			return BK_OK;
 		}
 	}
 
-	BK_MODEM_LOGI("select internal SIM: CFUN=0 -> SimSlot,1 -> CFUN=1\r\n");
+	BK_MODEM_LOGI("select SIM: CFUN=0 -> SimSlot,%u -> CFUN=1\r\n",
+	              (unsigned)slot);
 
-	if (BK_OK != bk_modem_at_cmd_send(AT_CFUN_0, 2, 8000))
+	os_memset(rsp, 0, sizeof(rsp));
+	if (bk_modem_at_exchange(AT_CFUN_0, rsp, sizeof(rsp), 8000) != BK_OK &&
+	    !at_buf_has_ok(rsp))
 	{
-		BK_MODEM_LOGI("AT+CFUN=0 fail, rsp:%s\r\n", g_modem_at_rsp_buf);
+		BK_MODEM_LOGI("AT+CFUN=0 fail, rsp:%s\r\n", rsp);
 		return BK_FAIL;
 	}
 	rtos_delay_milliseconds(500);
 
-	if (BK_OK != bk_modem_at_cmd_send(AT_ECSIMCFG_SLOT1, 2, 5000))
+	os_memset(rsp, 0, sizeof(rsp));
+	if (bk_modem_at_exchange(set_cmd, rsp, sizeof(rsp), 5000) != BK_OK &&
+	    !at_buf_has_ok(rsp))
 	{
-		BK_MODEM_LOGI("AT+ECSIMCFG=SimSlot,1 fail, rsp:%s\r\n", g_modem_at_rsp_buf);
-		(void)bk_modem_at_cmd_send(AT_CFUN_1, 1, 15000);
+		BK_MODEM_LOGI("AT+ECSIMCFG=SimSlot,%u fail, rsp:%s\r\n",
+		              (unsigned)slot, rsp);
+		(void)bk_modem_at_exchange(AT_CFUN_1, rsp, sizeof(rsp), 15000);
 		return BK_FAIL;
 	}
 	rtos_delay_milliseconds(500);
 
-	/* CFUN=1 restarts the radio. Reference treats a late OK as best-effort. */
-	if (BK_OK != bk_modem_at_cmd_send(AT_CFUN_1, 2, 15000))
+	os_memset(rsp, 0, sizeof(rsp));
+	if (bk_modem_at_exchange(AT_CFUN_1, rsp, sizeof(rsp), 15000) != BK_OK &&
+	    !at_buf_has_ok(rsp))
 	{
-		BK_MODEM_LOGI("AT+CFUN=1 fail, rsp:%s\r\n", g_modem_at_rsp_buf);
+		BK_MODEM_LOGI("AT+CFUN=1 fail, rsp:%s\r\n", rsp);
 	}
 	rtos_delay_milliseconds(2000);
 	return BK_OK;
+}
+
+bk_err_t bk_modem_at_select_internal_sim(void)
+{
+	return bk_modem_at_select_sim(1);
 }
 
 bk_err_t bk_modem_at_cpin(void)
@@ -457,16 +687,23 @@ bk_err_t bk_modem_at_cpin(void)
  * @return BK_OK if command succeeds, BK_FAIL otherwise
  *        This function sends the AT+CSQ command to retrieve the current signal strength indicator (RSSI) and bit error rate (BER).
  */
+int bk_modem_at_csq_value(void)
+{
+	return s_csq;
+}
+
 bk_err_t bk_modem_at_csq(void)
 {
 	if (BK_OK == bk_modem_at_cmd_send(AT_CSQ, 3, 5000))
 	{
-		BK_MODEM_LOGI("AT_CPIN, rsp:%s\r\n",g_modem_at_rsp_buf);
-		int rssi = 0;
+		const char *p = os_strstr((char *)g_modem_at_rsp_buf, "+CSQ:");
+		int rssi = 99;
 		int ber = 0;
 
-		if (bk_modem_at_rsp_parse_args((char *)g_modem_at_rsp_buf, "\r\n+CSQ: %d,%d", &rssi, &ber))
+		BK_MODEM_LOGI("AT_CSQ, rsp:%s\r\n", g_modem_at_rsp_buf);
+		if (p != NULL && sscanf(p, "+CSQ: %d,%d", &rssi, &ber) >= 1)
 		{
+			s_csq = rssi;
 			BK_MODEM_LOGI("CSQ: rssi=%d, ber=%d.\r\n", rssi, ber);
 		}
 		return BK_OK;
@@ -707,6 +944,7 @@ bk_err_t bk_modem_at_init(void)
 bk_err_t bk_modem_at_dinit(void)
 {
 	bk_err_t ret = BK_FAIL;
+	s_at_factory_hold = 0;
 	if (g_modem_at_semaphore != NULL)
 	{
 		ret = rtos_deinit_semaphore(&g_modem_at_semaphore);

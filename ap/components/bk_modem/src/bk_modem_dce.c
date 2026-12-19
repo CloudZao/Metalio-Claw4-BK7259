@@ -235,9 +235,8 @@ bool bk_modem_dce_send_at(void)
 
 bool bk_modem_dce_check_sim(void)
 {
-    /* This board is brought up on the soldered card (SimSlot 1).
-     * External socket is SimSlot 0 and answers CME ERROR 10 when empty. */
-    if (BK_OK != bk_modem_at_select_internal_sim())
+    /* Slot comes from the network page. Default is the soldered card. */
+    if (BK_OK != bk_modem_at_select_sim(bk_modem_at_boot_slot()))
     {
         return false;
     }

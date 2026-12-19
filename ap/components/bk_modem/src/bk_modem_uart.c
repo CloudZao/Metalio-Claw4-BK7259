@@ -360,7 +360,9 @@ static void bk_modem_uart_send(BUS_MSG_T *msg)
     }
 
     ret = bk_uart_write_bytes(BK_MODEM_UART_ID, msg->param, msg->len);
-    BK_MODEM_LOGI("ppp uart tx len=%u ret=%d\r\n", (unsigned)msg->len, (int)ret);
+    /* One line per PPP chunk fills the log buffer while a stream is
+     * downloading and trips BK_ASSERT in shell_log_out_port. */
+    (void)ret;
 }
 
 /**
@@ -379,7 +381,6 @@ static void bk_modem_uart_rx(BUS_MSG_T *msg)
     os_memset(g_uart_rx_buff, 0, BK_MODEM_UART_READ_BUFF_SIZE);
     length = bk_uart_read_bytes(BK_MODEM_UART_ID, g_uart_rx_buff, BK_MODEM_UART_READ_BUFF_SIZE, 0);
     if (length > 0) {
-        BK_MODEM_LOGI("ppp uart rx len=%d\r\n", length);
         bk_modem_dte_recv_data((uint32_t)length, g_uart_rx_buff);
     }
 }

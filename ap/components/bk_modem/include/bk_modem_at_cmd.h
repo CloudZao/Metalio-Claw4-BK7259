@@ -20,6 +20,7 @@
 #define AT_CFUN_1				"AT+CFUN=1\r\n"
 /* NT26 dual SIM: 0 = external socket, 1 = soldered internal card. */
 #define AT_ECSIMCFG_Q			"AT+ECSIMCFG?\r\n"
+#define AT_ECSIMCFG_SLOT0		"AT+ECSIMCFG=SimSlot,0\r\n"
 #define AT_ECSIMCFG_SLOT1		"AT+ECSIMCFG=SimSlot,1\r\n"
 #define AT_CEREG				"AT+CEREG?\r\n"
 #define AT_CEREG_1				"AT+CEREG=1\r\n"
@@ -55,10 +56,20 @@ bk_err_t bk_modem_at_xjcfg_set_baud(uint32_t baud);
 bk_err_t bk_modem_at_get_operator_name(void);
 //AT_CPIN
 bk_err_t bk_modem_at_cpin(void);
+/* slot 0 = external socket, 1 = soldered internal card. */
+bk_err_t bk_modem_at_select_sim(uint8_t slot);
+/* Slot used by the next modem check. Default is the soldered card (1). */
+void bk_modem_at_set_boot_slot(uint8_t slot);
+uint8_t bk_modem_at_boot_slot(void);
 /* Select the soldered internal SIM (SimSlot 1) before CPIN. */
 bk_err_t bk_modem_at_select_internal_sim(void);
+/* Pause DCE MODEM_CHECK so factory dual-SIM AT is not forced back to slot 1. */
+void bk_modem_at_factory_hold(int enable);
+int bk_modem_at_factory_held(void);
 //AT_CSQ
 bk_err_t bk_modem_at_csq(void);
+/* Last CSQ rssi from dial (0-31, 99 unknown). -1 if AT+CSQ has not answered. */
+int bk_modem_at_csq_value(void);
 //AT_CGDCONT
 bk_err_t bk_modem_at_cgdcont(uint8_t cid,char *type,char *apn);
 //AT_CGDCONT?
@@ -92,6 +103,12 @@ bk_err_t bk_modem_at_cereg_enable_with_loc(void);
 
 // receive at command responce
 void bk_modem_at_rcv_resp(const char *resp,uint32_t len);
+/* Send one AT line and collect the raw reply into out (NUL terminated).
+ * Waits until OK / ERROR / CONNECT, or timeout_ms. The 256-byte modem
+ * buffer is not used. Caller passes the terminator ("AT+ECBCINFO\r\n",
+ * or "+++" with no CRLF). */
+bk_err_t bk_modem_at_exchange(const char *cmd, char *out, uint32_t out_sz,
+                              uint32_t timeout_ms);
 bk_err_t bk_modem_at_init(void);
 bk_err_t bk_modem_at_dinit(void);
 bk_err_t bk_modem_at_cfun(uint8_t value);

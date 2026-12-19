@@ -309,6 +309,11 @@ void bk_modem_dte_handle_modem_check(void)
     do
     {
         // Check if we're in the correct state to perform modem checks
+        if (bk_modem_at_factory_held())
+        {
+            BK_MODEM_LOGI("%s: skip, factory SIM hold\r\n", __func__);
+            return;
+        }
         if (bk_modem_get_state() != MODEM_CHECK)
         {
             BK_MODEM_LOGI("%s: not handle in state %d \r\n", __func__, bk_modem_get_state());

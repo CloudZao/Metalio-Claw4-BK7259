@@ -29,11 +29,58 @@
 #define BQ27220_DSG_CURR_MA 75 // 平均电流 ≤ -此值视为明确放电
 #endif
 
+#define BAT_EMPTY_MV  3300u
+#define BAT_FULL_MV   4200u
+#define BAT_FILT_N    60
+
 static bool s_inited;
 static bool s_log_enable;
 static beken_timer_t s_timer;
 static bq27220_sample_t s_latest; // 周期采样缓存
 static bool s_latest_valid;
+static uint16_t s_filt[BAT_FILT_N];
+static uint32_t s_filt_sum;
+static int s_filt_i;
+static int s_filt_on;
+
+/* Uncalibrated BQ27220 RelativeStateOfCharge is unusable. ESP maps
+ * Voltage() 3.3 V → 0%, 4.2 V → 100%, then a 60-sample moving average. */
+static int voltage_percent(uint16_t mv)
+{
+    if (mv >= BAT_FULL_MV) {
+        return 100;
+    }
+    if (mv <= BAT_EMPTY_MV) {
+        return 0;
+    }
+    return (int)(((uint32_t)(mv - BAT_EMPTY_MV) * 100u) /
+                 (BAT_FULL_MV - BAT_EMPTY_MV));
+}
+
+static uint8_t filt_push(int pct)
+{
+    int i;
+
+    if (pct < 0) {
+        pct = 0;
+    } else if (pct > 100) {
+        pct = 100;
+    }
+    if (!s_filt_on) {
+        for (i = 0; i < BAT_FILT_N; i++) {
+            s_filt[i] = (uint16_t)pct;
+        }
+        s_filt_sum = (uint32_t)pct * (uint32_t)BAT_FILT_N;
+        s_filt_i = 0;
+        s_filt_on = 1;
+        return (uint8_t)pct;
+    }
+    s_filt_sum -= s_filt[s_filt_i];
+    s_filt[s_filt_i] = (uint16_t)pct;
+    s_filt_sum += (uint16_t)pct;
+    s_filt_i = (s_filt_i + 1) % BAT_FILT_N;
+    return (uint8_t)(s_filt_sum / (uint32_t)BAT_FILT_N);
+}
 
 void bq27220_set_log_enable(bool enable)
 {
@@ -135,6 +182,12 @@ static bk_err_t bq27220_read_sample_light(bq27220_sample_t *out)
         return BK_ERR_PARAM;
     }
     os_memset(out, 0, sizeof(*out));
+
+    ret = bq27220_i2c_read_u16(BQ27220_CMD_VOLTAGE, &u16);
+    if (ret != BK_OK) {
+        return ret;
+    }
+    out->voltage_mv = u16;
 
     ret = bq27220_i2c_read_u16(BQ27220_CMD_AVERAGE_CURRENT, &u16);
     if (ret != BK_OK) {
@@ -254,6 +307,7 @@ static void bq27220_timer_cb(void *arg)
         return;
     }
 
+    s.ui_percent = filt_push(voltage_percent(s.voltage_mv));
     s_latest = s;
     s_latest_valid = true;
 
@@ -339,6 +393,7 @@ bk_err_t bq27220_init(void)
     }
 
     s_inited = true;
+    bq27220_timer_cb(NULL);
     LOGI("started, addr=0x%02x period=%dms\r\n",
          (unsigned)BQ27220_I2C_ADDR_7BIT, BQ27220_SAMPLE_MS);
     return BK_OK;
@@ -356,5 +411,6 @@ void bq27220_deinit(void)
     rtos_deinit_timer(&s_timer);
     bq27220_i2c_close();
     s_latest_valid = false;
+    s_filt_on = 0;
     s_inited = false;
 }

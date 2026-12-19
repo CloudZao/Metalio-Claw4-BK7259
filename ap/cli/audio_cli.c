@@ -13,17 +13,20 @@
  *               <-> BH1098 I2S0WS/BCK/DI/DO (it is the master). Wire
  *               format per the ESP32 reference (bt_audio_codec.cc):
  *               Philips, 16 kHz, 32-bit stereo slots; a 16-bit sample is
- *               LEFT-JUSTIFIED in its slot (<<16 on TX, >>12 on RX),
- *               mono playback duplicated to both slots; downlink carries
- *               L=mic + R=AEC reference. BK7259 HW constraint: slot width
+ *               LEFT-JUSTIFIED in its slot (<<16 on TX, >>16 on RX).
+ *               ESP-IDF Read() uses >>12; that shift clips on this wire.
+ *               Mic is slot1 (ESP left). Slot0 is the other slot (ESP
+ *               right / echo reference). Playback sends the mic to both
+ *               TX slots. BK7259 HW constraint: slot width
  *               == data_length (synclen field is 3 bits, PCM modes only),
  *               so data_length MUST be 32 to match the 32-bit slots.
  *   Control  -> UART2 (GPIO53/54, 115200 8N1) shared by the binary GPIO
  *               expander protocol and classic AT text lines. ESP32 sends
- *               AT+RX=2 then 700 ms later AT+MODE=1; this BH1098 restore
- *               of workmode 1 on GPIO47 power-on, and AT+MODE=1 while
- *               already Mode 1 reboots the dongle. tone/play/rec skip
- *               those AT lines; `audio bt mode` still forces them.
+ *               AT+RX=2 then 700 ms later AT+MODE=1. Cold boot is not
+ *               Mode 1 (phone A2DP still works). rec/play/tone send that
+ *               pair once per session. AT+MODE=1 while already Mode 1
+ *               reboots the dongle, so it is not repeated until Mode 3
+ *               (music) invalidates it or `audio bt mode` forces it.
  *   PA enable-> PA_EN net = BH1098 expander P25 ("1为开，0为关"), driven
  *               over the UART2 expander protocol (bt_gpio_ext), NOT a BK
  *               GPIO -- so audio_play's own pa_ctrl_en stays false.
@@ -79,6 +82,7 @@
 #include <os/str.h>
 #include <os/mem.h>
 #include "cli.h"
+#include "xzh_pwr.h"
 #include <components/log.h>
 #include <common/bk_err.h>
 
@@ -986,6 +990,7 @@ static RingBufferContext  s_bt_rx_rb_mem;
 static RingBufferContext *s_bt_tx_rb = NULL;
 static RingBufferContext *s_bt_rx_rb = NULL;
 static bool               s_bt_voice_mode = false;
+static bool               s_bt_at_mode1 = false;
 
 /* 1 kHz sine table: 16 samples/period @16 kHz, amplitude BT_TONE_AMP. */
 static const int16_t s_sine1k[16] = {
@@ -995,18 +1000,11 @@ static const int16_t s_sine1k[16] = {
 
 /* BH1098 voice-mode handshake, split around the I2S bring-up:
  *
- *   audio_bt_voice_prepare():  GPIO47 + I2S duplex, no AT
- *   ... PA on, bt_i2s_begin() again if the caller needs it ...
- *   audio_bt_voice_commit():   wait for clocks already running in Mode 1
+ *   audio_bt_voice_prepare():  GPIO47 + I2S duplex
+ *   audio_bt_voice_commit():   AT+RX=2 / AT+MODE=1 once, then wait clocks
  *
- * This dongle restores workmode 1 on power-on (`app_z_cloud_mode_1 start`).
- * Sending AT+MODE=1 while already Mode 1 logs `workmode 1, reboot to apply`
- * and reboots (volume 0). Speaker/mic tests therefore skip the AT pair.
- * `audio bt mode` still sends AT+RX=2 / AT+MODE=1 for A/B.
- *
- * UART2 is shared with the expander protocol and an earlier dongle firmware
- * flipped P17 (console loss) on mode switches, so every AT phase re-verifies
- * the link and re-asserts the console-safe level. */
+ * UART2 is shared with the expander protocol; every AT phase re-verifies
+ * the link and re-asserts the console-safe P17 level. */
 static void bt_console_guard(const char *where)
 {
     if (bt_gpio_ext_ping() != BK_OK) {
@@ -1018,6 +1016,21 @@ static void bt_console_guard(const char *where)
         LOGW("bt: mux SEL re-assert failed %s (%d) - console may drop\r\n",
              where, err);
     }
+}
+
+static void audio_bt_send_mode1_at(void)
+{
+    if (s_bt_at_mode1) {
+        return;
+    }
+    LOGI("bt: AT+RX=2 / AT+MODE=1 (I2S voice)\r\n");
+    bt_gpio_ext_send_at("AT+RX=2");
+    bt_wait_clocks_ms(700);
+    bt_console_guard("after AT+RX=2");
+    bt_gpio_ext_send_at("AT+MODE=1");
+    bt_wait_clocks_ms(200);
+    bt_console_guard("after AT+MODE=1");
+    s_bt_at_mode1 = true;
 }
 
 static bool audio_bt_voice_prepare(void)
@@ -1033,7 +1046,7 @@ static bool audio_bt_voice_prepare(void)
     if (bt_i2s_begin(BT_TX_RB_SIZE, BT_RX_RB_SIZE) != BK_OK) {
         return false;
     }
-    LOGI("bt: voice prepare (skip AT+RX=2; dongle already Mode 1)\r\n");
+    LOGI("bt: voice prepare\r\n");
     bt_console_guard("after I2S attach");
     return true;
 }
@@ -1043,9 +1056,8 @@ static bool audio_bt_voice_commit(void)
     if (s_bt_voice_mode) {
         return true;
     }
-    LOGI("bt: skip AT+MODE=1 (already Mode 1; sending it would reboot)\r\n");
+    audio_bt_send_mode1_at();
     bt_wait_clocks_ms(200);
-    bt_console_guard("after skip MODE=1");
     s_bt_voice_mode = true;
     return true;
 }
@@ -1119,6 +1131,7 @@ static bk_err_t bt_i2s_begin(uint32_t tx_rb_size, uint32_t rx_rb_size)
     }
     gpio_dev_unmap(GPIO_28);
     bt_i2s_gpio_map();
+    xzh_pwr_rearm();
 
     ret = bk_i2s_chl_init(I2S_CHANNEL_1, I2S_TXRX_TYPE_TX,
                           tx_rb_size, NULL, &s_bt_tx_rb);
@@ -1517,6 +1530,9 @@ static void audio_bt_play_task(void *arg)
 
     uint32_t left = data_bytes;
     uint32_t frame_in = chans * in_bpc;
+    uint32_t sec_frames = 0;
+    int32_t mic_pk = 0;
+    int32_t ref_pk = 0;
     while (left > 0 && !s_play_stop) {
         uint32_t want = left < (uint32_t)(BT_TX_CHUNK_FRAMES * frame_in)
                         ? left : (uint32_t)(BT_TX_CHUNK_FRAMES * frame_in);
@@ -1533,13 +1549,41 @@ static void audio_bt_play_task(void *arg)
         if (bits == 32) {
             const int32_t *src = (const int32_t *)in;
             for (uint32_t i = 0; i < frames; i++) {
-                int32_t l = (chans == 2) ? src[i * 2]     : src[i];
-                int32_t r = (chans == 2) ? src[i * 2 + 1] : src[i];
-                int32_t al = (l < 0) ? -l : l;
-                int32_t ar = (r < 0) ? -r : r;
-                int32_t v  = (ar >= al) ? r : l;
-                out[i * 2]     = v;
-                out[i * 2 + 1] = v;
+                /* Mic is slot1, >>16. Slot0 is the reference, logged only. */
+                int32_t mic = (chans == 2) ? src[i * 2 + 1] : src[i];
+                int32_t ref = (chans == 2) ? src[i * 2] : 0;
+                int32_t pcm = mic >> 16;
+                int32_t r16 = ref >> 16;
+                int am;
+                int ar;
+
+                if (pcm > 32767) {
+                    pcm = 32767;
+                } else if (pcm < -32768) {
+                    pcm = -32768;
+                }
+                if (r16 > 32767) {
+                    r16 = 32767;
+                } else if (r16 < -32768) {
+                    r16 = -32768;
+                }
+                am = (int)pcm;
+                ar = (int)r16;
+                if (am < 0) {
+                    am = -am;
+                }
+                if (ar < 0) {
+                    ar = -ar;
+                }
+                if (am > mic_pk) {
+                    mic_pk = am;
+                }
+                if (ar > ref_pk) {
+                    ref_pk = ar;
+                }
+                pcm <<= 16;
+                out[i * 2]     = pcm;
+                out[i * 2 + 1] = pcm;
             }
         } else {
             const int16_t *src = (const int16_t *)in;
@@ -1559,6 +1603,16 @@ static void audio_bt_play_task(void *arg)
         }
         played += frames;
         left -= (uint32_t)n;
+        if (bits == 32) {
+            sec_frames += frames;
+            if (sec_frames >= BT_I2S_RATE) {
+                LOGI("bt play mic=%ld ref=%ld frames=%lu\r\n",
+                     (long)mic_pk, (long)ref_pk, (unsigned long)sec_frames);
+                sec_frames = 0;
+                mic_pk = 0;
+                ref_pk = 0;
+            }
+        }
     }
     LOGI("bt play: %lu frames pumped, %lu stalls, draining...\r\n",
          (unsigned long)played, (unsigned long)stalls);
@@ -1682,8 +1736,8 @@ static void audio_bt_rec_task(void *arg)
             LOGE("bt rec: SD write %d/%lu - abort\r\n", w, (unsigned long)n);
             break;
         }
-        /* ESP32 reference extracts 16-bit with >>12; we also log >>16 in
-         * case the sample is left-justified in the 32-bit slot. */
+        /* Mic is slot1 >>16. Slot0 >>16 is the reference. >>12 is logged
+         * only to show the 16x clip. */
         const int32_t *w32 = (const int32_t *)buf;
         for (uint32_t i = 0; i < n / 8; i++) {
             int32_t a12 = w32[i * 2]     >> 12;
@@ -1702,10 +1756,12 @@ static void audio_bt_rec_task(void *arg)
         data_bytes += n;
         sec_frames += n / 8;
         if (sec_frames >= BT_I2S_RATE) {
-            LOGI("bt rec %3lu s: >>12 s0=%ld s1=%ld  >>16 s0=%ld s1=%ld\r\n",
+            /* slot1 >>16 = mic, slot0 >>16 = reference. >>12 kept so a
+             * clip (about 16x the >>16 peak) is still visible. */
+            LOGI("bt rec %3lu s: mic=%ld ref=%ld frames=%lu  >>12 s0=%ld s1=%ld\r\n",
                  (unsigned long)(data_bytes / (BT_I2S_RATE * 8)),
-                 (long)peak0_12, (long)peak1_12,
-                 (long)peak0_16, (long)peak1_16);
+                 (long)peak1_16, (long)peak0_16, (unsigned long)sec_frames,
+                 (long)peak0_12, (long)peak1_12);
             sec_frames = 0;
             peak0_12 = peak1_12 = peak0_16 = peak1_16 = 0;
         }
@@ -1848,8 +1904,7 @@ static void audio_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, char *
     if (os_strcmp(argv[1], "bt") == 0 && argc >= 3) {
 #if CONFIG_I2S
         if (os_strcmp(argv[2], "mode") == 0) {
-            /* Force the ESP32 AT pair. tone/play/rec skip this because
-             * AT+MODE=1 while already Mode 1 reboots the dongle. */
+            s_bt_at_mode1 = false;
             s_bt_voice_mode = false;
             bt_i2s_end();
             if (!audio_bh1098_up() ||
@@ -1857,13 +1912,7 @@ static void audio_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, char *
                 LOGE("bt voice mode entry failed\r\n");
                 return;
             }
-            LOGI("bt: force AT+RX=2 / AT+MODE=1\r\n");
-            bt_gpio_ext_send_at("AT+RX=2");
-            bt_wait_clocks_ms(700);
-            bt_console_guard("after AT+RX=2");
-            bt_gpio_ext_send_at("AT+MODE=1");
-            bt_wait_clocks_ms(200);
-            bt_console_guard("after AT+MODE=1");
+            audio_bt_send_mode1_at();
             s_bt_voice_mode = true;
             LOGI("bt voice mode entered (I2S TX+RX, AT forced)\r\n");
             return;
@@ -1979,6 +2028,20 @@ bool cli_app_audio_bt_busy(void)
     return s_rec_active || s_play_active;
 }
 
+void cli_app_audio_bt_stop(void)
+{
+    s_rec_stop  = true;
+    s_play_stop = true;
+}
+
+void cli_app_audio_bt_invalidate_mode(void)
+{
+#if CONFIG_I2S
+    s_bt_at_mode1 = false;
+    s_bt_voice_mode = false;
+#endif
+}
+
 #else /* !(CONFIG_AUDIO_RECORD && CONFIG_AUDIO_PLAY && ...) */
 
 int cli_app_audio_init(void)
@@ -2002,6 +2065,14 @@ int cli_app_audio_bt_play(const char *name)
 bool cli_app_audio_bt_busy(void)
 {
     return false;
+}
+
+void cli_app_audio_bt_stop(void)
+{
+}
+
+void cli_app_audio_bt_invalidate_mode(void)
+{
 }
 
 #endif
