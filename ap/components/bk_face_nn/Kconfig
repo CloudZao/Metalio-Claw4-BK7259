@@ -1,0 +1,9 @@
+# KCONFIG_GROUP: Solution & Product
+menu "xingzhi-ai-395 Face Recognition"
+
+	config XZH_FACE_RECOG
+		depends on TFLITE_MICRO && NPU && SDCARD
+		bool "Enable factory-UI face detect + recognition"
+		default n
+
+endmenu

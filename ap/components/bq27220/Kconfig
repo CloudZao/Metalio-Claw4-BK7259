@@ -1,0 +1,11 @@
+menu "BQ27220 fuel gauge"
+
+	config XIAOZHI_BQ27220
+		bool "Support BQ27220 fuel gauge on the shared sw_i2c bus (GPIO45/46)"
+		default n
+		help
+			TI BQ27220 on IIC1 (GPIO45 SCL / GPIO46 SDA, shared with the
+			GT911 touch). Requires the project-local avdk_utils override
+			whose sw_i2c tolerates slave clock stretching.
+
+endmenu

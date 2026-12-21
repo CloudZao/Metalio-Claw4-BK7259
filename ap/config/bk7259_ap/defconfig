@@ -1,0 +1,235 @@
+#
+# Automatically generated project default config. You can update it with menuconfig [D] option.
+# This file contains only differences compared to board defconfig.
+#
+
+CONFIG_DEBUG_VERSION=y
+CONFIG_LOG_LEVEL=4
+CONFIG_LWIP=y
+CONFIG_DPU_DRIVER=y
+CONFIG_DSI_DRIVER=y
+CONFIG_CLI_TASK_STACK_SIZE=1536
+CONFIG_BK_DISPLAY=y
+CONFIG_MIPI_DSI=y
+# CONFIG_DPU_FLUSH_TIMER_DEBUG is not set
+CONFIG_FRAME_BUFFER=y
+CONFIG_VG_LITE_GPU=y
+CONFIG_VG_LITE_GPU_BASE_ADDRESS=0x4c280000
+CONFIG_VG_LITE_GPU_COMMAND_BUFFER_SIZE=0x2000
+# 72KB, same as the xiaozhi board. Default 128KB fills HSRAM and the Flexa
+# GPU thread (10KB stack) cannot be created. After changing this, wipe
+# build/bk7259/bk7259-ai-395/bk7259_ap/config so defconfig is re-applied.
+CONFIG_VG_LITE_GPU_CONTIGUOUS_MEM_SZ=0x12000
+CONFIG_BK_PERIPHERAL=y
+# GPIO7 LCD_BL PWM (25 kHz, same as ESP PwmBacklight). After changing this,
+# wipe build/bk7259/bk7259-ai-395/bk7259_ap/config so defconfig is re-applied.
+CONFIG_PWM=y
+CONFIG_LCD_DSI=y
+CONFIG_TP=y
+CONFIG_TP_RST_PIN=29
+CONFIG_TP_INT_PIN=30
+CONFIG_TP_I2C_SDA_PIN=46
+CONFIG_TP_I2C_SCL_PIN=45
+CONFIG_TP_GT911=y
+# # MIPI CSI camera (OV2710 + ISP) — mirrors the official xingzhi-ai-bk7259
+# xiaozhi project, minus CONFIG_CSI_CALIB_USE_PSRAM (calib buffer uses
+# os_malloc; can flip back now that PSRAM is on). Encoder/decoder configs are
+# intentionally left off until the streaming/preview stage.
+CONFIG_ISP=y
+CONFIG_MIPI_CSI=y
+CONFIG_BK_CAMERA=y
+CONFIG_CSI_CAMERA=y
+CONFIG_APP_OV2710=y
+# CONFIG_WIFI_CLI_DEBUG is not set
+# CONFIG_WIFI_VNET_CONTROLLER=y is required with CONFIG_LWIP=y: wlanif.c
+# declares ethernetif_input(3 args) unconditionally but only defines the
+# 3-arg version under CONFIG_WIFI_VNET_CONTROLLER (SDK conditional-compilation
+# gap). The xingzhi reference projects run this combination.
+CONFIG_WIFI_VNET_CONTROLLER=y
+CONFIG_DUMP_UART_MEM_ENCODING_ASCII=y
+CONFIG_DUMP_BY_LOG_UART=y
+CONFIG_EASY_FLASH_V4=y
+CONFIG_LVGL=y
+CONFIG_LVGL_V9=y
+# On-screen CPU% and FPS, bottom right.
+CONFIG_LV_USE_PERF_MONITOR=y
+CONFIG_LVGL_TASK_PRIORITY=4
+# PNG decode (lodepng) runs on the LVGL task; 8 KB overflows the inflater.
+CONFIG_LVGL_TASK_STACK_SIZE=32768
+# Icon cache is ~1.5 MB of decoded PNGs. HSRAM cannot hold that.
+CONFIG_LVGL_MEM_USE_PSRAM=y
+CONFIG_LVGL_FRAME_BUFFER_NUM=2
+CONFIG_LVGL_USE_GPU_ROTATE=y
+CONFIG_MEDIA_SERVICE=y
+# CONFIG_SPI is not set
+# CONFIG_SPI_DMA is not set
+# CONFIG_GENERAL_DMA=y is required by CONFIG_UART_RX_DMA (NT26 modem):
+# uart_driver.c calls bk_dma_* which live in the general_dma driver.
+# Variant defaults to GENERAL_DMA_V2P6 (board default, same as hemi).
+CONFIG_GENERAL_DMA=y
+CONFIG_DMA_LOGIC_CHAN_CNT=16
+CONFIG_DMA_LOGIC_CHAN_ID_MIN=0
+# PSRAM on: ISP frame buffers (frame slab) need it -- 1080p NV12 cannot fit
+# in SRAM. Board SIPs 2x 8MB dies (PSRAM0 @0x60000000 uncoded slab,
+# PSRAM1 @0x64000000 coded slab + heaps), capacity per die is fixed in
+# partitions/bk7259/ram_regions.csv. Minimal set: no AS_SYS_MEMORY /
+# INTERLEAVE / TEST until streaming is proven.
+CONFIG_PSRAM=y
+CONFIG_PSRAM_WRITE_THROUGH=y
+CONFIG_PSRAM_CALIBRATE=y
+CONFIG_XTAL_FREQ=12000000
+CONFIG_TIMER_SUPPORT_ID_BITS=63
+
+# ---- 4G modem NT26 (pins per 小智AI 3.95寸 V1.0 schematic) ----
+# UART1: MCU RX = GPIO42 (module TXD), MCU TX = GPIO43 (module RXD)
+# Flow: this board SRDY=GPIO40 (module->BK), MRDY=GPIO41 (BK->module)
+# NOTE: swapped vs hemi V1.4 (40=MRDY/41=SRDY) per our netlist; PPP mode
+# does not use flow control, NIC mode: swap these two if handshake fails.
+CONFIG_BK_MODEM=y
+CONFIG_BK_MODEM_UART_ID=1
+CONFIG_LWIP_PPP_SUPPORT=y
+CONFIG_PPP_USE_UART=y
+CONFIG_UART1=y
+CONFIG_UART1_TX_PIN=43
+CONFIG_UART1_RX_PIN=42
+CONFIG_UART_ERR_INTERRUPT=y
+CONFIG_UART_RX_DMA=y
+CONFIG_UART_RX_DMA_KFIFO_SIZE=8192
+CONFIG_UART_NIC_MASTER_READY_GPIO=41
+CONFIG_UART_NIC_SLAVE_READY_GPIO=40
+CONFIG_USB_CDC_MODEM=n
+CONFIG_LWIP_MEM_LIBC_MALLOC=y
+CONFIG_LWIP_PBUF_POOL_SIZE=20
+CONFIG_LWIP_TCPIP_THREAD_STACKSIZE=2048
+# Status-bar clock: after WiFi/4G has an IP, SDK NTP writes AON RTC (CST+8).
+CONFIG_NTP_SYNC_RTC=y
+CONFIG_RTC_NTP_TIMEZONE=8
+
+# ---- SD card FatFS (TF cage on SDIO1 = GPIO14..19 per schematic;
+# card power SD1_VDD comes from BH1098 expander P5, driven by the
+# storage CLI via bt_gpio_ext before mounting -- so the SDK's
+# CONFIG_SDCARD_POWER_GPIO_CTRL direct-GPIO path stays OFF) ----
+CONFIG_VFS=y
+CONFIG_VFS_MAX_FD_NUM=60
+CONFIG_FATFS=y
+CONFIG_FATFS_SDCARD=y
+CONFIG_SDCARD=y
+CONFIG_SDCARD_HOST_ID=1
+CONFIG_SDCARD_CLOCK_FREQ_HZ=4000000
+
+# ---- virtual U-disk: USB device MSC (CherryUSB). The MSC block-device
+# backend in bk_cherryusb_adapter_v1_6.c defaults to the SD card, so the
+# PC sees the same medium FatFS mounted. Type-C is shared with the CH340
+# console through the FSW7227 mux whose SEL is BH1098 expander P17 --
+# the storage CLI flips it (console on Type-C drops while in USB mode).
+# USB Host vs Device on BK7259 is a compile-time choice; RISCV_BRIDGE
+# must stay off for the device-mode mhdrc driver (per xiaozhi reference). ----
+CONFIG_USB=y
+CONFIG_USB_VBAT_CONTROL_GPIO_ID=0xFF
+CONFIG_TASK_USB_PRIO=7
+CONFIG_USB_HOST=y
+CONFIG_USB_DEVICE=y
+CONFIG_USBD_MSC=y
+# CONFIG_USB_RISCV_BRIDGE is not set
+
+#user debug
+CONFIG_MEM_DEBUG=y
+
+# ---- 电量计 BQ27220（IIC1 = GPIO45/46，与 GT911 共享 sw_i2c 总线；
+# 依赖工程本地 avdk_utils 覆盖版的 SCL 拉伸容忍补丁） ----
+CONFIG_XIAOZHI_BQ27220=y
+
+# ---- 板载音频：模拟硅麦（SoC 内置 AUD ADC，ADC_MIC1/2/3 差分）录音成
+# WAV 写 SD 卡；WAV 经内置 DAC（Z_OUTP/N）+ NS4150B 功放播放。
+# 功放使能 PA_EN = BH1098 扩展器 P25（"1为开"），由 audio CLI 驱动，
+# 不走 BK GPIO（audio_play 的 pa_ctrl_en 保持 false）。
+# QUEUE_SETS 是 ADK 硬依赖（audio_event_iface 用 xQueueCreateSet）；
+# 用法参照同板 xiaozhi 工程 webrtc_stream.c 的 start_audio()。 ----
+CONFIG_FREERTOS_USE_QUEUE_SETS=y
+CONFIG_AUDIO=y
+CONFIG_AUD_DRIVER_V2=y
+CONFIG_AUDIO_ADC=y
+CONFIG_AUDIO_DAC=y
+CONFIG_ADK=y
+CONFIG_ADK_USE_PSRAM=y
+# ASR_SERVICE 头文件无条件引用 aec_v3_algorithm_cfg_t / rsp_algorithm_cfg_t。
+# 不打开这两个组件会在 bk_asr_service.c 编译期报 unknown type name。
+CONFIG_ADK_AEC_V3_ALGORITHM=y
+CONFIG_ADK_AEC_V3_USE_DTCM=y
+CONFIG_ADK_AEC_V3_ALGORITHM_COMPONENT_V2=y
+CONFIG_ADK_RSP_ALGORITHM=y
+CONFIG_ADK_ONBOARD_MIC_STREAM=y
+CONFIG_ADK_ONBOARD_MIC_STREAM_V2=y
+CONFIG_ADK_ONBOARD_SPEAKER_STREAM=y
+CONFIG_ADK_ONBOARD_SPEAKER_STREAM_V2=y
+CONFIG_ADK_RAW_STREAM=y
+CONFIG_ADK_VFS_STREAM=y
+CONFIG_ADK_MP3_DECODER=y
+CONFIG_AUDIO_RECORD=y
+CONFIG_AUDIO_PLAY=y
+# I2S0 (slave, 32-bit slots) <-> BH1098 BT audio chip voice link on
+# GPIO34(WS)/35(BCK)/36(DIN)/37(DOUT); used by `audio bt ...` in audio_cli.
+CONFIG_I2S=y
+CONFIG_ADK_OPUS_ENCODER=y
+CONFIG_ADK_OPUS_DECODER=y
+
+# Xiaozhi OTA + WSS (api.tenclass.net). mbedtls lives in PSRAM.
+# Incoming records must be 16KB. The static-map host sends a full TLS
+# record; 8192 makes mbedtls_ssl_read return -0x7100 and the map download
+# fails before any HTTP status. Outgoing stays 8KB (GET/POST are small).
+CONFIG_CJSON_USE=y
+CONFIG_WEBCLIENT=y
+CONFIG_WEBCLIENT_TLS=y
+# Internet radio (HLS). Buffers stay in PSRAM. The speaker is the BH1098
+# I2S path; the player's onboard DAC and its PA GPIO stay unused.
+CONFIG_AUDIO_PLAYER=y
+CONFIG_AUDIO_PLAYER_USE_PSRAM=y
+CONFIG_WEBSOCKET=y
+CONFIG_WEBSOCKET_TLS=y
+CONFIG_PSA_MBEDTLS=y
+CONFIG_FULL_MBEDTLS=y
+CONFIG_MBEDTLS_USE_PSRAM=y
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=8192
+
+# ---- on-device face detect + recognition (Ethos-U65 / TFLM). Models are
+# loaded from the SD card at /sd0/tflite/face_{detection,verify}_int8_vela.tflite
+# (FatFS). FREERTOS_POSIX is required by the TFLM build. After changing these
+# symbols, wipe build/bk7259/bk7259-ai-395/{bk7259_ap,bk7259}/config so
+# defconfig is re-applied.
+CONFIG_FREERTOS_POSIX=y
+CONFIG_TFLITE_MICRO=y
+CONFIG_NPU=y
+CONFIG_NPU_CACHE=y
+CONFIG_XZH_FACE_RECOG=y
+
+# On-device Beken KWS (你好博通). Feed BH1098 I2S PCM ourselves; do not let
+# ASR open the onboard ADC. After changing these, wipe
+# build/bk7259/bk7259-ai-395/{bk7259_ap,bk7259}/config so defconfig is re-applied.
+CONFIG_ASR_SERVICE=y
+CONFIG_ASR_SERVICE_USE_SRAM=y
+# CONFIG_ASR_SERVICE_WITH_MIC is not set
+CONFIG_ASR_SERVICE_NO_MIC=y
+CONFIG_BEKEN_KWS=y
+CONFIG_BEKEN_KWS_MODEL_FROM_UDISK=y
+CONFIG_BEKEN_KWS_MODEL_BUFFER_USE_PSRAM=y
+CONFIG_BEKEN_KWS_ARENA_USE_PSRAM=y
+CONFIG_BEKEN_KWS_SCRATCH_USE_PSRAM=y
+
+# MP4 on the TV page: Flexa H264 -> compressed ARGB on the already-open DPU.
+# AAC is decoded and dropped (speaker is the 16 kHz I2S link, not this rate).
+# After changing these, wipe
+# build/bk7259/bk7259-ai-395/{bk7259_ap,bk7259}/config so defconfig is re-applied.
+CONFIG_AVI_PLAYER=y
+CONFIG_BK_DECODER=y
+# Camera stills (JPEG Frame) and 录像 (H.264 Frame + MP4 mux). Wipe
+# build/bk7259/bk7259-ai-395/{bk7259_ap,bk7259}/config after changing this.
+CONFIG_BK_ENCODER=y
+CONFIG_VIDEO_RECORDER=y
+CONFIG_VIDEO_RECORDER_TASK_STACK_SIZE=8192
+CONFIG_BK_VIDEO_PLAYER_ENABLE_MP4_PARSER=y
+CONFIG_BK_VIDEO_PLAYER_ENABLE_HW_H264_VIDEO_DECODER=y
+CONFIG_BK_VIDEO_PLAYER_ENABLE_AAC_AUDIO_DECODER=y
+CONFIG_BK_VIDEO_PLAYER_VIDEO_DECODE_THREAD_STACK_SIZE=8192
+CONFIG_BK_VIDEO_PLAYER_AUDIO_DECODE_THREAD_STACK_SIZE=4096
+

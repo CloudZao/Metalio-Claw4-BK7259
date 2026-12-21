@@ -1,0 +1,13 @@
+menu "OV2710 Sensor (project-level)"
+    config APP_OV2710
+        bool "Enable OV2710 MIPI CSI sensor driver"
+        depends on CSI_CAMERA
+        default n
+        help
+            Build the OV2710 sensor driver in this project component instead of
+            enabling a CONFIG_CSI_* sensor in the SDK bk_peripheral package.
+            Register tables come from the ESP32-P4 reference project's
+            esp_cam_sensor OV2710 driver (1080p25, 1-lane, 24MHz XCLK); the
+            ISP calibration is currently a donor copy of the SC3336 BGGR10
+            table (see ov2710_1080p_calib.h).
+endmenu

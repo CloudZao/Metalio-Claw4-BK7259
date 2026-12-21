@@ -1,0 +1,13 @@
+menu "Xingzhi AI 3.95inch Configuration"
+
+    # SDK CMake uses this symbol to pick libkws_model_vfs.a; public Kconfig
+    # does not expose it, so the project defines it here.
+    config BEKEN_KWS_MODEL_FROM_UDISK
+        bool "Load KWS models from VFS/SD (/sd0/tflite/*.tflite)"
+        depends on BEKEN_KWS && VFS
+        default y
+        help
+            Use libkws_model_vfs.a. Chat KWS registers file ops and loads
+            /sd0/tflite/bk_kws_wakeup.tflite and bk_kws_commands.tflite.
+
+endmenu
