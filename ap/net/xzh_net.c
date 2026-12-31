@@ -18,6 +18,7 @@
 #include "os/mem.h"
 #include <components/log.h>
 #include <components/system.h>
+#include <components/event.h>
 #include <modules/wifi.h>
 #include <components/modem_driver.h>
 #include "bk_modem_main.h"
@@ -124,6 +125,7 @@ static bool s_wifi_ready;
 static volatile int s_scan_busy;
 static volatile int s_scan_seq;
 static int s_scan_seen;
+static beken_semaphore_t s_scan_done_sem;
 static net_ap_t s_aps[AP_N];
 static int s_ap_n;
 
@@ -756,35 +758,55 @@ static void rebuild_saved(void)
     }
 }
 
+static int scan_done_cb(void *arg, event_module_t module, int event_id, void *event_data)
+{
+    (void)arg;
+    (void)event_data;
+    if (module != EVENT_MOD_WIFI || event_id != EVENT_WIFI_SCAN_DONE) {
+        return BK_OK;
+    }
+    if (s_scan_done_sem != NULL) {
+        (void)rtos_set_semaphore(&s_scan_done_sem);
+    }
+    return BK_OK;
+}
+
 static void scan_worker(beken_thread_arg_t arg)
 {
     wifi_scan_result_t res;
     int n = 0;
+    int registered = 0;
 
     (void)arg;
     memset(&res, 0, sizeof(res));
     memset(s_aps, 0, sizeof(s_aps));
     s_ap_n = 0;
     wifi_ensure();
-    if (!s_wifi_ready || bk_wifi_scan_start(NULL) != BK_OK) {
-        s_scan_seq++;
-        s_scan_busy = 0;
-        rtos_delete_thread(NULL);
-        return;
+    if (!s_wifi_ready) {
+        goto done;
     }
-    rtos_delay_milliseconds(1500);
-    for (int t = 0; t < 15; t++) {
-        rtos_delay_milliseconds(300);
-        memset(&res, 0, sizeof(res));
-        if (bk_wifi_scan_get_result(&res) == BK_OK && res.ap_num > 0) {
-            break;
-        }
-        if (res.aps != NULL) {
-            bk_wifi_scan_free_result(&res);
-        }
-        memset(&res, 0, sizeof(res));
+    if (rtos_init_semaphore(&s_scan_done_sem, 1) != BK_OK) {
+        s_scan_done_sem = NULL;
+        LOGE("scan sem fail\r\n");
+        goto done;
     }
-    if (res.aps != NULL) {
+    if (bk_event_register_cb(EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE,
+                             scan_done_cb, NULL) != BK_OK) {
+        LOGE("scan event register fail\r\n");
+        goto sem_out;
+    }
+    registered = 1;
+    if (bk_wifi_scan_start(NULL) != BK_OK) {
+        LOGE("scan start fail\r\n");
+        goto unreg;
+    }
+    /* Connected STA still has the old 1-AP result; wait until this scan
+     * actually finishes (log showed 43 APs at ~2s, worker used to grab
+     * the stale AP at 1.8s). */
+    if (rtos_get_semaphore(&s_scan_done_sem, 8000) != BK_OK) {
+        LOGE("scan timeout\r\n");
+    }
+    if (bk_wifi_scan_get_result(&res) == BK_OK && res.aps != NULL) {
         for (int i = 0; i < res.ap_num && n < AP_N; i++) {
             int j;
             int dup = -1;
@@ -823,6 +845,15 @@ static void scan_worker(beken_thread_arg_t arg)
             }
         }
     }
+unreg:
+    if (registered) {
+        (void)bk_event_unregister_cb(EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE,
+                                     scan_done_cb);
+    }
+sem_out:
+    rtos_deinit_semaphore(&s_scan_done_sem);
+    s_scan_done_sem = NULL;
+done:
     s_ap_n = n;
     s_scan_seq++;
     s_scan_busy = 0;
