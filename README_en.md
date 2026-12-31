@@ -2,6 +2,10 @@
 
 # BK7259 xingzhi-ai-395
 
+<p align="center">
+  <img src="brochure.png" alt="BK7259-AI-3.95-inch Xiaozhi AI voice-chat development board" width="400">
+</p>
+
 Application project for the Xiaozhi AI voice-chat development board (BK7259-AI-3.95-inch V1.0). It uses a BK7259 main controller, a 3.95-inch NV3051F 720×720 MIPI display, GT911 touch, an NT26 4G module and BH1098 Bluetooth audio. The UI is built with LVGL v9 on the Armino SMP SDK. The SDK is not included in this repository.
 
 On this board, Wi-Fi is built into the BK7259, while audio and several power-control pins are on the BH1098.
