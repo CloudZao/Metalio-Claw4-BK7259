@@ -21,9 +21,7 @@
 #include "xzh_pwr.h"
 #include "xzh_factory.h"
 #include "cx25601n.h"
-#if CONFIG_XIAOZHI_BQ27220
-#include "bq27220_app.h"
-#endif
+#include "xzh_batt.h"
 
 #include "os/os.h"
 #include <components/log.h>
@@ -540,10 +538,8 @@ static void charge_log(const char *site, uint32_t want_ichg, uint32_t want_iin,
     uint32_t rd_iin = 0;
     uint8_t vbus = 0xFF;
     uint8_t chg = 0xFF;
-#if CONFIG_XIAOZHI_BQ27220
-    bq27220_sample_t bat;
+    xzh_batt_t bat;
     int bat_ok;
-#endif
 
     if (cli_app_storage_ensure_mounted() != 0) {
         return;
@@ -554,10 +550,8 @@ static void charge_log(const char *site, uint32_t want_ichg, uint32_t want_iin,
         (void)cx25601n_get_vbus_stat(&vbus);
         (void)cx25601n_get_chrg_stat(&chg);
     }
-#if CONFIG_XIAOZHI_BQ27220
     memset(&bat, 0, sizeof(bat));
-    bat_ok = (bq27220_read_sample(&bat) == BK_OK);
-#endif
+    bat_ok = (xzh_batt_get(&bat) == BK_OK);
     n = snprintf(line, sizeof(line),
                  "t=%lu site=%s gear=%s want_ichg=%u want_iin=%u wr_ichg=%s wr_iin=%s "
                  "ready=%d rd_ichg=%u rd_iin=%u vbus=%u(%s) chg=%u(%s)",
@@ -571,16 +565,14 @@ static void charge_log(const char *site, uint32_t want_ichg, uint32_t want_iin,
                  ready ? cx25601n_vbus_stat_str(vbus) : "-",
                  (unsigned)chg,
                  ready ? cx25601n_chrg_stat_str(chg) : "-");
-#if CONFIG_XIAOZHI_BQ27220
     if (n > 0 && n < (int)sizeof(line)) {
         n += snprintf(line + n, sizeof(line) - (size_t)n,
                       " bat=%s %umV %+dma soc=%u%%",
                       bat_ok ? "ok" : "fail",
                       (unsigned)bat.voltage_mv,
                       (int)bat.current_ma,
-                      (unsigned)bat.soc_percent);
+                      (unsigned)bat.percent);
     }
-#endif
     if (n < 0) {
         return;
     }

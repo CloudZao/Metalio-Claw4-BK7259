@@ -22,10 +22,9 @@
 #include "bk_posix.h"
 #include "cache.h"
 #include <components/log.h>
+#include <modules/wifi.h>
 
-#if CONFIG_XIAOZHI_BQ27220
-#include "bq27220_app.h"
-#endif
+#include "xzh_batt.h"
 
 static void mem_dump(const char *site)
 {
@@ -50,6 +49,8 @@ static void mem_dump(const char *site)
 #define HOME_PAD_V        43
 #define HOME_PAGES        3
 #define HOME_PER_PAGE     9
+#define LOWBAT_PCT        5u
+#define LOWBAT_HITS       5
 
 typedef struct {
     const char *suffix;
@@ -263,6 +264,7 @@ static lv_obj_t *s_net_lbl;
 static lv_obj_t *s_sig;
 static lv_obj_t *s_sig_bars[4];
 static int s_sig_level = -1;
+static int s_lowbat_hits;
 static lv_obj_t *s_sim_lbl;
 static lv_obj_t *s_clock_lbl;
 static lv_obj_t *s_code_lbl;
@@ -582,6 +584,7 @@ void xzh_home_reload(void)
     memset(s_dots, 0, sizeof(s_dots));
     memset(s_sig_bars, 0, sizeof(s_sig_bars));
     s_sig_level = -1;
+    s_lowbat_hits = 0;
     if (old != NULL) {
         lv_obj_delete(old);
     }
@@ -629,6 +632,24 @@ static int csq_level(int csq)
     return 4;
 }
 
+static int wifi_rssi_connected(int *rssi)
+{
+    wifi_link_status_t link;
+
+    os_memset(&link, 0, sizeof(link));
+    if (bk_wifi_sta_get_link_status(&link) != BK_OK) {
+        return 0;
+    }
+    if (link.state != WIFI_LINKSTATE_STA_GOT_IP &&
+        link.state != WIFI_LINKSTATE_STA_CONNECTED) {
+        return 0;
+    }
+    if (rssi != NULL) {
+        *rssi = link.rssi;
+    }
+    return 1;
+}
+
 static void refresh_signal(int show, int level)
 {
     int i;
@@ -640,6 +661,7 @@ static void refresh_signal(int show, int level)
         if (!lv_obj_has_flag(s_sig, LV_OBJ_FLAG_HIDDEN)) {
             lv_obj_add_flag(s_sig, LV_OBJ_FLAG_HIDDEN);
         }
+        s_sig_level = -1;
         return;
     }
     if (lv_obj_has_flag(s_sig, LV_OBJ_FLAG_HIDDEN)) {
@@ -665,19 +687,36 @@ static void refresh_status(void)
     struct tm tm;
     int cell = xzh_net_is_cell();
 
-    /* Same rule as the ESP home bar: the words follow the saved network
-     * type, not whichever link happens to answer. The SIM name follows
-     * the saved slot. Signal bars use the CSQ taken before PPP data
-     * mode. Do not send AT while the link is up. */
+    /* Saved mode owns the icon: WiFi never paints the 4G bar widget.
+     * 4G CSQ is cached from before PPP — do not send AT while up. */
     if (s_net_lbl != NULL) {
-        if (cell) {
-            set_label(s_net_lbl, "4G");
-        } else {
-            set_label(s_net_lbl, LV_SYMBOL_WIFI " WiFi");
-        }
         lv_obj_set_style_text_color(s_net_lbl, lv_color_white(), 0);
     }
-    refresh_signal(cell, csq_level(bk_modem_at_csq_value()));
+    if (cell) {
+        int csq = bk_modem_at_csq_value();
+
+        refresh_signal(1, csq_level(csq));
+        if (s_net_lbl != NULL) {
+            if (csq >= 0 && csq <= 31) {
+                snprintf(buf, sizeof(buf), "4G %d", csq);
+            } else {
+                snprintf(buf, sizeof(buf), "4G");
+            }
+            set_label(s_net_lbl, buf);
+        }
+    } else {
+        int rssi = 0;
+
+        refresh_signal(0, 0);
+        if (s_net_lbl != NULL) {
+            if (wifi_rssi_connected(&rssi)) {
+                snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " %ddBm", rssi);
+            } else {
+                snprintf(buf, sizeof(buf), LV_SYMBOL_WIFI " WiFi");
+            }
+            set_label(s_net_lbl, buf);
+        }
+    }
     if (s_sim_lbl != NULL) {
         if (cell) {
             set_label(s_sim_lbl, xzh_i18n_t(xzh_net_sim_slot() == 0 ? "外置卡" : "内置卡"));
@@ -708,33 +747,48 @@ static void refresh_status(void)
         }
     }
 
-#if CONFIG_XIAOZHI_BQ27220
     if (s_bat_lbl != NULL) {
-        bq27220_sample_t s;
+        xzh_batt_t s;
         const char *icon = LV_SYMBOL_BATTERY_FULL;
         lv_color_t color = lv_color_white();
 
-        if (bq27220_get_latest(&s) == BK_OK) {
-            if (bq27220_is_charging(&s)) {
+        if (xzh_batt_get(&s) == BK_OK) {
+            if (s.charging) {
                 icon = LV_SYMBOL_CHARGE;
-            } else if (s.ui_percent >= 80) {
+            } else if (s.percent >= 80) {
                 icon = LV_SYMBOL_BATTERY_FULL;
-            } else if (s.ui_percent >= 60) {
+            } else if (s.percent >= 60) {
                 icon = LV_SYMBOL_BATTERY_3;
-            } else if (s.ui_percent >= 40) {
+            } else if (s.percent >= 40) {
                 icon = LV_SYMBOL_BATTERY_2;
-            } else if (s.ui_percent >= 20) {
+            } else if (s.percent >= 20) {
                 icon = LV_SYMBOL_BATTERY_1;
             } else {
                 icon = LV_SYMBOL_BATTERY_EMPTY;
                 color = lv_color_hex(0xF87171);
             }
-            snprintf(buf, sizeof(buf), "%s %u%%", icon, (unsigned)s.ui_percent);
+            snprintf(buf, sizeof(buf), "%s %u%%", icon, (unsigned)s.percent);
             set_label(s_bat_lbl, buf);
             lv_obj_set_style_text_color(s_bat_lbl, color, 0);
+
+            /* Filtered percent; xzh_batt_get() already dropped bad voltages. */
+            if (!s.charging && s.percent <= LOWBAT_PCT) {
+                if (s_lowbat_hits < LOWBAT_HITS) {
+                    s_lowbat_hits++;
+                }
+                if (s_lowbat_hits >= LOWBAT_HITS) {
+                    xzh_pwr_request_shutdown("lowbat");
+                }
+            } else {
+                s_lowbat_hits = 0;
+            }
+        } else {
+            /* No reading, or an impossible voltage: do not show it as full. */
+            set_label(s_bat_lbl, LV_SYMBOL_BATTERY_EMPTY " --");
+            lv_obj_set_style_text_color(s_bat_lbl, lv_color_hex(0x9AA3B2), 0);
+            s_lowbat_hits = 0;
         }
     }
-#endif
 }
 
 static void on_status_timer(lv_timer_t *t)

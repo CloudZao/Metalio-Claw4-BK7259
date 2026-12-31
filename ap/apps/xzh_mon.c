@@ -10,7 +10,7 @@
 #include <components/system.h>
 #include <modules/wifi.h>
 #include "bk_modem_at_cmd.h"
-#include "bq27220_app.h"
+#include "xzh_batt.h"
 
 #ifndef CONFIG_SMP_CORE_CNT
 #define MON_CORES 2
@@ -72,7 +72,7 @@ static void mon_task(void *arg)
         int rssi = 0;
         int wifi_ok = 0;
         int csq;
-        bq27220_sample_t bat;
+        xzh_batt_t bat;
 
         rtos_delay_milliseconds(MON_PERIOD_MS);
 
@@ -106,19 +106,14 @@ static void mon_task(void *arg)
              kb(rtos_get_psram_free_heap_size()),
              kb(rtos_get_psram_minimum_free_heap_size()));
 
-        if (bq27220_get_latest(&bat) == BK_OK) {
-            int t10 = (int)bat.temperature_c_x10;
-            int t_abs = (t10 < 0) ? -t10 : t10;
-            int charging = bq27220_is_charging(&bat) ? 1 : 0;
-            int discharging = (bat.current_ma < 0) ? 1 : 0;
-
-            LOGI(">>>温度  | 芯片: %s%3d.%d °C\r\n",
-                 (t10 < 0) ? "-" : "", t_abs / 10, t_abs % 10);
-            LOGI(">>>电池  | 电量: %3u%% | 电压: %5u mV | 充电: %s | 放电: %s\r\n",
-                 (unsigned)bat.ui_percent,
+        if (xzh_batt_get(&bat) == BK_OK) {
+            LOGI(">>>电池  | 电量: %3u%% | 电压: %5u mV | 电流: %d mA | 充电: %s\r\n",
+                 (unsigned)bat.percent,
                  (unsigned)bat.voltage_mv,
-                 charging ? "yes" : "no",
-                 discharging ? "yes" : "no");
+                 (int)bat.current_ma,
+                 bat.charging ? "yes" : "no");
+        } else {
+            LOGI(">>>电池  | 电量计无有效读数\r\n");
         }
 
         wifi_rssi(&rssi, &wifi_ok);

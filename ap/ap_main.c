@@ -40,9 +40,7 @@
 #include "xzh_boot.h"
 #include "xzh_mon.h"
 #include "xzh_pwr.h"
-#if CONFIG_XIAOZHI_BQ27220
-#include "bq27220_app.h"
-#endif
+#include "xzh_batt.h"
 #include "cx25601n.h"
 
 #define TAG "xzh395"
@@ -126,9 +124,7 @@ static void boot_prep(beken_thread_arg_t arg)
     beken_semaphore_t *done = (beken_semaphore_t *)arg;
 
     xzh_net_boot_apply();
-#if CONFIG_XIAOZHI_BQ27220
-    (void)bq27220_init();
-#endif
+    xzh_batt_init();
     (void)cx25601n_init();
     if (done != NULL) {
         rtos_set_semaphore(done);
@@ -139,9 +135,7 @@ static void boot_prep(beken_thread_arg_t arg)
 static void boot_prep_inline(void)
 {
     xzh_net_boot_apply();
-#if CONFIG_XIAOZHI_BQ27220
-    (void)bq27220_init();
-#endif
+    xzh_batt_init();
     (void)cx25601n_init();
 }
 
@@ -219,6 +213,12 @@ static bk_err_t lvgl_app_xzh_init(void)
     /* GPIO7 LCD_BL: PWM 25 kHz, start at 100% until settings apply. */
     xzh_set_bl_init();
 
+    /* Play the boot clip before LVGL allocates PSRAM framebuffers.
+     * Those buffers consume PSRAM0 write-through channels that H264
+     * recon needs; with LVGL FBs first, decode fails and frames=0. */
+    (void)cli_app_storage_ensure_mounted();
+    (void)xzh_boot_play();
+
     lv_vnd_config.width = WIDTH;
     lv_vnd_config.height = HEIGHT;
     lv_vnd_config.render_mode = RENDER_PARTIAL_MODE;
@@ -248,9 +248,7 @@ static bk_err_t lvgl_app_xzh_init(void)
     drv_tp_open(lv_vnd_config.width, lv_vnd_config.height, TP_MIRROR_NONE);
 #endif
 
-    /* Clip first so SD is not shared with the 5 MB TTF. Prep is I2C/net
-     * only. Icons decode after H264 frees its slabs. TTF loads after
-     * LVGL is on screen, then home_reload swaps in Chinese. */
+    /* Clip already played before LVGL FBs. Prep is I2C/net only. */
     (void)cli_app_storage_ensure_mounted();
     {
         beken_semaphore_t prep_done;
@@ -263,7 +261,6 @@ static bk_err_t lvgl_app_xzh_init(void)
                                      8192, &prep_done) == BK_OK) {
             spawned = 1;
         }
-        (void)xzh_boot_play();
         if (spawned) {
             rtos_get_semaphore(&prep_done, BEKEN_WAIT_FOREVER);
         } else {

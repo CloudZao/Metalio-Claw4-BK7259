@@ -25,9 +25,7 @@
 #include "bk_modem_at_cmd.h"
 #include "sw_i2c.h"
 
-#if CONFIG_XIAOZHI_BQ27220
-#include "bq27220_app.h"
-#endif
+#include "xzh_batt.h"
 
 extern bk_err_t bk_wifi_init(void);
 
@@ -1919,29 +1917,21 @@ static void make_pin_card(lv_obj_t *body)
 
 static void bat_poll(void)
 {
-#if CONFIG_XIAOZHI_BQ27220
-    bq27220_sample_t s;
+    xzh_batt_t s;
     char buf[40];
     const char *st;
 
     if (s_bat_val == NULL) {
         return;
     }
-    if (bq27220_read_sample(&s) != BK_OK) {
-        if (bq27220_get_latest(&s) != BK_OK) {
-            set_val(s_bat_val, "未检测到", true);
-            set_status(s_bat_icon, false);
-            return;
-        }
-    }
-    if (s.voltage_mv == 0) {
+    if (xzh_batt_get(&s) != BK_OK) {
         set_val(s_bat_val, "未检测到", true);
         set_status(s_bat_icon, false);
         return;
     }
-    if (bq27220_is_charging(&s)) {
+    if (s.charging) {
         st = "充电中";
-    } else if (s.avg_current_ma < -20) {
+    } else if (s.current_ma < -20) {
         st = "放电中";
     } else {
         st = "空闲";
@@ -1949,7 +1939,6 @@ static void bat_poll(void)
     snprintf(buf, sizeof(buf), "%umV %s", (unsigned)s.voltage_mv, st);
     set_val(s_bat_val, buf, false);
     set_status(s_bat_icon, true);
-#endif
 }
 
 static void cell_poll(void)
@@ -2113,7 +2102,7 @@ static void open_auto(void)
     s_sd_val = make_val(ctrl);
     lv_label_set_text(s_sd_val, "检测中");
 
-    make_row(body, "BQ27220", &s_bat_icon, &ctrl);
+    make_row(body, xzh_batt_name(), &s_bat_icon, &ctrl);
     s_bat_val = make_val(ctrl);
 
     make_pin_card(body);

@@ -15,6 +15,9 @@ const char *xzh_pwr_active(void);
 
 void xzh_pwr_show_standby(void);
 
+/* LVGL thread only. Same GPIO38 pulse as the power-dialog 关机 button. */
+void xzh_pwr_request_shutdown(const char *reason);
+
 #ifdef __cplusplus
 }
 #endif
