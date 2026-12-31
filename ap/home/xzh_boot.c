@@ -11,6 +11,7 @@
 #include <components/bk_frame_buffer.h>
 #include <components/avdk_utils/avdk_error.h>
 #include <common/avdk_pixel_types.h>
+#include <driver/psram.h>
 
 #if CONFIG_AVI_PLAYER && CONFIG_BK_VIDEO_PLAYER_ENABLE_HW_H264_VIDEO_DECODER
 #include "components/bk_video_player/bk_video_player_types.h"
@@ -97,12 +98,10 @@ static avdk_err_t yuv_alloc(void *user_data, video_player_buffer_t *buffer)
         return AVDK_ERR_INVAL;
     }
     requested = buffer->length;
-    frame = bk_frame_buffer_malloc(MEM_SLAB_HEAP_UNCODED,
+    /* PSRAM0 (UNCODED) write-through is needed by H264 recon. Keep
+     * boot YUV on PSRAM1 so recon can get a channel. */
+    frame = bk_frame_buffer_malloc(MEM_SLAB_HEAP_CODED,
                                    slab_size(requested + BOOT_PKT_PAD));
-    if (frame == NULL) {
-        frame = bk_frame_buffer_malloc(MEM_SLAB_HEAP_CODED,
-                                       slab_size(requested + BOOT_PKT_PAD));
-    }
     if (frame == NULL) {
         buffer->data = NULL;
         buffer->frame_buffer = NULL;
@@ -257,6 +256,18 @@ static void engine_drop(bk_video_player_engine_handle_t eng, int opened)
     (void)bk_video_player_engine_delete(eng);
 }
 
+static void boot_release_psram0_wt(void)
+{
+    uint8_t i;
+
+    /* Public driver API: drop leftover PSRAM0 covers so H264 recon
+     * can allocate. Does not change SDK sources. */
+    for (i = 0; i < PSRAM_WRITE_THROUGH_AREA_PER_PSRAM; i++) {
+        (void)bk_psram_disable_write_through((psram_write_through_area_t)i);
+        (void)bk_psram_free_write_through_channel((psram_write_through_area_t)i);
+    }
+}
+
 static int play_file(bk_display_ctlr_handle_t dpu)
 {
     bk_video_player_config_t cfg;
@@ -335,6 +346,7 @@ static int play_file(bk_display_ctlr_handle_t dpu)
          (unsigned)info.video.width, (unsigned)info.video.height,
          (unsigned)info.duration_ms);
 
+    boot_release_psram0_wt();
     ret = bk_video_player_engine_play_file(eng, BOOT_MP4);
     if (ret != AVDK_ERR_OK) {
         LOGE("play %d\r\n", ret);
