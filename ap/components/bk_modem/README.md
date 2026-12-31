@@ -1,3 +1,5 @@
+中文 | [English](README_en.md)
+
 # bk_modem（工程内覆盖）
 
 同名覆盖 `bk_avdk_smp/ap/components/bk_modem`，供 **hemi NT26 4G** 使用（低速 PPP + 高速 UART_NIC）。
