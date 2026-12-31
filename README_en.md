@@ -12,6 +12,8 @@ On this board, Wi-Fi is built into the BK7259, while audio and several power-con
 
 ## Quick Start
 
+Use SDK `release/v4.0.1.13` and apply the [SDK patch](docs/en/build-and-flash.md#sdk-patch) before the first build. Without it, the boot animation and other videos will not play properly.
+
 ```bash
 cd ~/bk7259-ai-395
 make bk7259 SDK_DIR=/home/xbox/bk_avdk_smp

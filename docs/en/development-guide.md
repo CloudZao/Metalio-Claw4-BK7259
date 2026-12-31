@@ -35,6 +35,20 @@ Must be changed in the SDK (not in this repository):
 
 Rule: if `EXTRA_COMPONENTS_DIRS` can override it, keep it in the project. Modify the SDK only when shared code has to change.
 
+### 1.2 Updating the SDK Patch
+
+Changes to shared SDK code are kept as a patch in `patches/bk_avdk_smp-v4.0.1.13.patch`. See [Build and Flash](build-and-flash.md#sdk-patch) for how to apply it. The patch contains only the changes this project needs. After changing the SDK, regenerate the patch and commit it together with the project changes:
+
+```bash
+cd ~/bk7259-ai-395
+git -C /home/xbox/bk_avdk_smp diff --full-index --binary release/v4.0.1.13 > patches/bk_avdk_smp-v4.0.1.13.patch
+```
+
+- The command above exports **all** changes in the SDK directory. If the SDK is shared with other projects, start from a clean `release/v4.0.1.13`, apply this patch, add the new changes, and generate the patch from there.
+- `git diff` does not include newly created files. If the SDK has new files, first run `git add -N <file>` in the SDK directory.
+- When moving to another SDK version, also update the patch file name, the tag in the command and the baseline version in the documentation.
+- `patches/.gitattributes` keeps LF line endings in the patch. Do not delete it.
+
 ## 2. Building and Flashing
 
 ```bash
@@ -57,7 +71,7 @@ make bk7259 SDK_DIR=/home/xbox/bk_avdk_smp
 ## 3. Commit Rules
 
 - Commit project source only. Do not commit `build/`, logs or `out/`.
-- If an SDK-related change must be kept in the repository, use an `ap/components/<same name>` override. Do not modify files in `bk_avdk_smp`.
+- If an SDK-related change must be kept in the repository, prefer an `ap/components/<same name>` override. If shared code in `bk_avdk_smp` must change, update the patch in `patches/` (see 1.2).
 
 ## 4. Clear the Old Configuration After Config Changes
 

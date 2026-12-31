@@ -8,7 +8,7 @@
 
 | Item | Requirement |
 |:---|:---|
-| SDK | Armino SMP; repository [`https://gitee.com/bekencorp/bk_avdk_smp.git`](https://gitee.com/bekencorp/bk_avdk_smp.git), branch `release/v4.0.1` |
+| SDK | Armino SMP; repository [`https://gitee.com/bekencorp/bk_avdk_smp.git`](https://gitee.com/bekencorp/bk_avdk_smp.git), tag `release/v4.0.1.13` (commit `bd91e8b93`), with this repository's [SDK patch](#sdk-patch) applied |
 | Target | `bk7259` |
 | Toolchain | Provided by the SDK (`ARMINO_TOOLS_PATH`) |
 | Host | Linux |
@@ -28,7 +28,7 @@ Example directory layout:
 ```text
 ├── Armino-Bash\                 # Windows build toolchain
 └── BK7259\
-    ├── bk_avdk_smp\             # SDK, currently on branch release/v4.0.1
+    ├── bk_avdk_smp\             # SDK, release/v4.0.1.13 + the patch in this repository
     └── bk7259-ai-395\           # Application project; the SDK is not part of this repository
 ```
 
@@ -38,6 +38,33 @@ cd bk7259-ai-395
 ```
 
 The `Makefile` defaults to `SDK_DIR ?= $(abspath ../..)`. An `SDK_DIR=` given on the command line overrides it.
+
+#### SDK Patch
+
+This project depends on two SDK changes, provided as a patch in [`patches/bk_avdk_smp-v4.0.1.13.patch`](../../patches/bk_avdk_smp-v4.0.1.13.patch). The patch is based on SDK tag `release/v4.0.1.13` (commit `bd91e8b93`). Apply it once before the first build:
+
+```bash
+# Run in the parent directory of the SDK; skip the clone if you already have it
+git clone https://gitee.com/bekencorp/bk_avdk_smp.git
+cd bk_avdk_smp
+git checkout release/v4.0.1.13
+
+# Adjust the patch path to match your project location
+git apply --check ../bk7259-ai-395/patches/bk_avdk_smp-v4.0.1.13.patch
+git apply ../bk7259-ai-395/patches/bk_avdk_smp-v4.0.1.13.patch
+git status --short -uno      # Should list 2 modified files
+```
+
+No output from `--check` means the patch can be applied. To undo it, run `git apply -R <patch path>`.
+
+| Change | File | Purpose |
+|:---|:---|:---|
+| Disable recon cover for H.264 Flexa decoding | `bk_video_player_h264_flexa_decoder.c` | **Required**. PSRAM0 has only 4 write-through windows. With the default setting, decoding fails at the 5th reconstructed frame, so the boot animation and MP4 files on the TV page cannot play properly |
+| Run the Wi-Fi build scripts with the SDK's Python | `cp/components/bk_wifi/CMakeLists.txt` | Without this change, building `libbk_wifi.a` fails on Windows when `.py` files have no file association |
+
+If the SDK directory is shared with other projects and already contains both changes, do not apply this patch again.
+
+When upgrading the SDK, review the patch again as described in the [Development Guide](development-guide.md#12-updating-the-sdk-patch).
 
 ### 13.3 Key Configuration
 
@@ -205,6 +232,9 @@ ap_cmd camera preview on
 
 **Q: The build reports a wrong SDK path**  
 Make sure `SDK_DIR` points to a `bk_avdk_smp` that contains `tools/build_tools/build_files/project_main.mk`.
+
+**Q: The boot animation is black, or MP4 files on the TV page do not play**  
+First check that the video files are on the SD card, then check that the [SDK patch](#sdk-patch) has been applied. Run `git status --short -uno` in the SDK directory; `bk_video_player_h264_flexa_decoder.c` should be listed. Rebuild after applying the patch.
 
 **Q: I changed defconfig but the behavior did not change**  
 Delete `build/bk7259/bk7259-ai-395/{bk7259_ap,bk7259}/config` and rebuild.

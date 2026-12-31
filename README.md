@@ -12,6 +12,8 @@
 
 ## 快速开始
 
+SDK 使用 `release/v4.0.1.13`，首次编译前需要先应用 [SDK 补丁](docs/开发与烧录.md#sdk-补丁)，否则开机动画等视频无法正常播放。
+
 ```bash
 cd ~/bk7259-ai-395
 make bk7259 SDK_DIR=/home/xbox/bk_avdk_smp
