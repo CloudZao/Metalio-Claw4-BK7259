@@ -21,6 +21,7 @@ set(srcs
     apps/xzh_vrec.c
     apps/xzh_call.c
     apps/xzh_mon.c
+    apps/xzh_batt.c
     apps/xzh_pwr.c
     net/xzh_net.c
     chat/xzh_chat.c
@@ -45,7 +46,7 @@ if (CONFIG_XZH_FACE_RECOG)
     list(APPEND srcs face/xzh_face.c)
 endif()
 
-set(priv_req  media_service bk_network_provisioning bk_wifi bk_display bk_peripheral bk_cli console avdk_utils lvgl bk_modem bk_camera bt_gpio_ext bk_vfs fatfs bk_usb audio_record audio_play bk_audio bk_audio_player bq27220 cx25601n easy_flash webclient json bk_websocket psa_mbedtls lwip_intf_v2_1 bk_asr_service bk_tflite_micro bk_frame_buffer)
+set(priv_req  media_service bk_network_provisioning bk_wifi bk_display bk_peripheral bk_cli console avdk_utils lvgl bk_modem bk_camera bt_gpio_ext bk_vfs fatfs bk_usb audio_record audio_play bk_audio bk_audio_player bq27220 cx2271 cx25601n easy_flash webclient json bk_websocket psa_mbedtls lwip_intf_v2_1 bk_asr_service bk_tflite_micro bk_frame_buffer)
 
 if (CONFIG_XZH_FACE_RECOG)
     list(APPEND priv_req bk_face_nn)

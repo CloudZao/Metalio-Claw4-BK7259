@@ -1,6 +1,8 @@
+中文 | [English](en/README.md)
+
 # xingzhi-ai-395 文档
 
-BK7259 小智 3.95 寸板的工程文档。章节划分对齐 ESP32 参考工程 `README_zn.md`。
+BK7259 小智 3.95 寸板的工程文档。
 
 ## 手册
 

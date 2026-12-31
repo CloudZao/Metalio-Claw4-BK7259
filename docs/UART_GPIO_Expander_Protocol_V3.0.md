@@ -1,4 +1,6 @@
-﻿# UART GPIO 扩展协议 V3.0
+﻿中文 | [English](en/UART_GPIO_Expander_Protocol_V3.0.md)
+
+# UART GPIO 扩展协议 V3.0
 
 主机适配本芯片从机。命令按脚操作，一帧做完一件事。无双沿中断，主机指定上升或下降；中断后从机主动发 `EVENT`（UART 全双工，不等空闲）。
 
@@ -52,9 +54,9 @@ ADDR 不对则静默。
 | CMD | 名称 | 请求 | 成功应答 |
 | --- | --- | --- | --- |
 | `00` | PING | 无 | 无 |
-| `01` | WRITE_PIN | PIN, VAL | PIN, VAL |      ////output
+| `01` | WRITE_PIN（输出） | PIN, VAL | PIN, VAL |
 | `02` | READ_PIN | PIN | VAL |
-| `03` | CONFIG_INT | PIN, MODE | PIN, MODE |   ////input
+| `03` | CONFIG_INT（输入） | PIN, MODE | PIN, MODE |
 | `04` | GET_INFO | 无 | VER, GPIO_COUNT, FLAGS |
 | `05` | RESET | 无 | 无，发完应答后恢复默认 |
 

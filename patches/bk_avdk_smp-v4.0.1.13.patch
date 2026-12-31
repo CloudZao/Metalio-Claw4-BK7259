@@ -1,0 +1,46 @@
+diff --git a/ap/components/bk_video_player/modules/video_decoder/bk_video_player_h264_flexa_decoder.c b/ap/components/bk_video_player/modules/video_decoder/bk_video_player_h264_flexa_decoder.c
+index fa02e65534376f127e231950fbf720b1cfc8d643..1de8c4533435c70e312fb08f7a469b3089c1fcce 100644
+--- a/ap/components/bk_video_player/modules/video_decoder/bk_video_player_h264_flexa_decoder.c
++++ b/ap/components/bk_video_player/modules/video_decoder/bk_video_player_h264_flexa_decoder.c
+@@ -1119,6 +1119,22 @@ static avdk_err_t hw_h264_decoder_setup_pipeline(hw_h264_decoder_ctx_t *ctx)
+         LOGE("%s: bk_h264_decode_init ret=%d\n", __func__, ret);
+         goto fail_dec_init;
+     }
++    /* Flexa+GPU reads the HSRAM ring, not CPU-mapped DPB. Default recon
++     * cover is on and consumes one PSRAM0 write-through window per DPB
++     * slot (only 4 exist); the 5th recon then fails decode with -4.
++     * Match h264d_gpu_display_example: disable cover on this path. */
++    {
++        uint8_t recon_cover_enabled = 0U;
++
++        ret = bk_h264_decode_ioctl(ctx->h264_handle,
++                                   BK_H264_DECODE_IOCTL_SET_RECON_COVER,
++                                   &recon_cover_enabled);
++        if (ret != AVDK_ERR_OK)
++        {
++            LOGE("%s: SET_RECON_COVER ret=%d\n", __func__, ret);
++            goto fail_dec_open;
++        }
++    }
+     ret = bk_h264_decode_open(ctx->h264_handle);
+     if (ret != AVDK_ERR_OK)
+     {
+diff --git a/cp/components/bk_wifi/CMakeLists.txt b/cp/components/bk_wifi/CMakeLists.txt
+index f1c5ab3196296c3050201d5098b7f6d916bcec3b..10c09341363bcf67183e8c43c92d51d86068702f 100755
+--- a/cp/components/bk_wifi/CMakeLists.txt
++++ b/cp/components/bk_wifi/CMakeLists.txt
+@@ -86,11 +86,12 @@ armino_component_get_target(target "${config_component_name}")
+ armino_build_get_property(armino_path ARMINO_PATH)
+ 
+ if(CONFIG_WIFI_ENABLE)
++armino_build_get_property(python PYTHON)
+ add_custom_command(
+ 	TARGET ${target} POST_BUILD
+ 	COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/scripts/check_generated_headers.sh ${CMAKE_CURRENT_LIST_DIR}
+-	COMMAND ${CMAKE_CURRENT_LIST_DIR}/scripts/db2fw.py regulatory.db ${CMAKE_CURRENT_LIST_DIR}/scripts/db.txt
+-	COMMAND ${CMAKE_CURRENT_LIST_DIR}/scripts/bin2c.py regulatory.db ${CMAKE_CURRENT_LIST_DIR}/src/regdb_bin.c
++	COMMAND ${python} ${CMAKE_CURRENT_LIST_DIR}/scripts/db2fw.py regulatory.db ${CMAKE_CURRENT_LIST_DIR}/scripts/db.txt
++	COMMAND ${python} ${CMAKE_CURRENT_LIST_DIR}/scripts/bin2c.py regulatory.db ${CMAKE_CURRENT_LIST_DIR}/src/regdb_bin.c
+ 	COMMENT "Check bk_wifi/include/generated/ directory have changes not submitted ..."
+ 	VERBATIM)
+ endif()

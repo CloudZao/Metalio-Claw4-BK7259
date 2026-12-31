@@ -115,7 +115,11 @@ CONFIG_FATFS=y
 CONFIG_FATFS_SDCARD=y
 CONFIG_SDCARD=y
 CONFIG_SDCARD_HOST_ID=1
-CONFIG_SDCARD_CLOCK_FREQ_HZ=4000000
+# 40M needs CMD6 High Speed (SDR25). Without this the driver stays
+# Default Speed and clamps to 25MHz. Start at 20MHz; bump to 40M after
+# home icons stay stable (log should show "High Speed, clock=...").
+#CONFIG_SDCARD_HIGH_SPEED=y
+CONFIG_SDCARD_CLOCK_FREQ_HZ=20000000
 
 # ---- virtual U-disk: USB device MSC (CherryUSB). The MSC block-device
 # backend in bk_cherryusb_adapter_v1_6.c defaults to the SD card, so the
@@ -232,4 +236,10 @@ CONFIG_BK_VIDEO_PLAYER_ENABLE_HW_H264_VIDEO_DECODER=y
 CONFIG_BK_VIDEO_PLAYER_ENABLE_AAC_AUDIO_DECODER=y
 CONFIG_BK_VIDEO_PLAYER_VIDEO_DECODE_THREAD_STACK_SIZE=8192
 CONFIG_BK_VIDEO_PLAYER_AUDIO_DECODE_THREAD_STACK_SIZE=4096
+
+# KWS VFS lib reads/writes OTP2 via bk_otp_ahb_*_by_offset. AP board
+# defconfig leaves OTP_V1 unset, so the driver is not linked unless this
+# is enabled. After changing this, wipe
+# build/bk7259/bk7259-ai-395/{bk7259_ap,bk7259}/config so defconfig is re-applied.
+CONFIG_OTP_V1=y
 

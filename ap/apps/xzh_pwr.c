@@ -352,22 +352,28 @@ static void on_reboot(lv_event_t *e)
     }
 }
 
-static void on_shutdown(lv_event_t *e)
+void xzh_pwr_request_shutdown(const char *reason)
 {
     beken_thread_t th = NULL;
 
-    (void)e;
     if (s_shutting) {
         return;
     }
     s_shutting = 1;
-    LOGW("user shutdown: start GPIO38 PA6 pulse\r\n");
+    LOGW("shutdown (%s): start GPIO38 PA6 pulse\r\n",
+         (reason != NULL && reason[0] != '\0') ? reason : "user");
     xzh_set_bl_off();
     show_shutdown_scr();
     if (rtos_create_psram_thread(&th, 5, "pwr_off", shutdown_pulse_task,
                                  2048, NULL) != BK_OK) {
         LOGE("pulse task fail\r\n");
     }
+}
+
+static void on_shutdown(lv_event_t *e)
+{
+    (void)e;
+    xzh_pwr_request_shutdown("user");
 }
 
 static void on_mask(lv_event_t *e)

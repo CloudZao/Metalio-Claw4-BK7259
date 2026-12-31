@@ -1,8 +1,19 @@
+中文 | [English](README_en.md)
+
 # BK7259 xingzhi-ai-395
+
+<p align="center">
+  <img src="brochure.png" alt="BK7259-AI-3.95 寸小智 AI 语音对话开发板" width="400">
+</p>
 
 小智 AI 语音对话开发板（BK7259-AI-3.95 寸 V1.0）应用工程。主控 BK7259，3.95 寸 NV3051F 720×720 MIPI 屏 + GT911 触摸 + NT26 4G + BH1098 蓝牙音频。LVGL v9，基于 Armino SMP SDK。SDK 不进本仓库。
 
+
+本板 Wi-Fi 在 BK7259 片内，音频和若干电源脚在 BH1098 上。
+
 ## 快速开始
+
+SDK 使用 `release/v4.0.1.13`，首次编译前需要先应用 [SDK 补丁](docs/开发与烧录.md#sdk-补丁)，否则开机动画等视频无法正常播放。
 
 ```bash
 cd ~/bk7259-ai-395
@@ -18,6 +29,8 @@ rm -rf build/bk7259/bk7259-ai-395/{bk7259_ap,bk7259}/config
 ```
 
 ## 文档
+
+完整手册按章节组织，中文版在 `docs/`，英文版在 `docs/en/`：
 
 | 章节 | 文档 |
 |:---|:---|
